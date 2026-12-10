@@ -1,0 +1,6 @@
+[
+  {"repo": "preservim/nerdtree", "commands": ["NERDTreeToggle"]},
+  {"repo": "tpope/vim-fugitive"},
+  {"repo": "junegunn/vader.vim", "commands": ["Vader"], "filetypes": ["vader"]},
+  {"repo": "junegunn/goyo.vim", "enabled": false}
+]

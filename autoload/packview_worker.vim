@@ -1,0 +1,16 @@
+vim9script
+
+# This clean child Vim only resolves Git data and writes checkouts and the lock.
+# The interactive Vim sources plugins after the worker exits successfully.
+try
+    g:packview_worker = true
+    g:packview_config = $PACKVIEW_CONFIG
+    g:packview_root = $PACKVIEW_ROOT
+    g:packview_lock = $PACKVIEW_LOCK
+    &runtimepath = escape($PACKVIEW_MANAGER, ',') .. ',' .. &runtimepath
+    packview#Sync($PACKVIEW_MODE, json_decode($PACKVIEW_NAMES))
+catch
+    writefile([v:exception, v:throwpoint], $PACKVIEW_RESULT)
+    cquit 1
+endtry
+qa!

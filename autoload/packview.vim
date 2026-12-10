@@ -1,0 +1,806 @@
+vim9script noclear
+
+var specs: dict<dict<any>> = {}
+var order: list<string> = []
+var locks: dict<any> = {}
+var active: dict<dict<any>> = {}
+var failures: dict<string> = {}
+var stubs: dict<string> = {}
+var config = ''
+var root = ''
+var lockfile = ''
+var initialized = false
+var panel = -1
+var targets: dict<string> = {}
+var buttons: list<dict<any>> = []
+var expanded: dict<bool> = {}
+var view = 'Plugins'
+var painting = false
+const manager = expand('<script>:p:h:h')->substitute('\\', '/', 'g')
+var pending = false
+var operation = ''
+var worker: job
+var poll_timer = -1
+var progress_file = ''
+var result_file = ''
+
+def DefaultDir(): string
+    return expand(has('win32') ? '~/vimfiles' : '~/.vim')
+enddef
+
+def Path(value: string): string
+    return simplify(fnamemodify(expand(value), ':p'))->substitute('[/\\]$', '', '')
+enddef
+
+def ReadJson(path: string): any
+    return json_decode(join(readfile(path), "\n"))
+enddef
+
+def Repo(src: string): string
+    if src =~# '^[A-Za-z0-9_.-]\+/[A-Za-z0-9_.-]\+$'
+        return 'https://github.com/' .. src
+    elseif src =~# '^https://[^[:space:]]\+' || src =~# '^\%(/\|[A-Za-z]:[/\\]\)'
+        return src
+    endif
+    throw 'Invalid repository (use owner/repo, HTTPS, or an absolute local path): ' .. src
+enddef
+
+def Revision(value: any): bool
+    return type(value) == v:t_string && value =~# '^\x\{40}$'
+enddef
+
+def ReadLocks(path: string): dict<any>
+    var data = filereadable(path) ? ReadJson(path) : {}
+    if type(data) != v:t_dict
+        throw 'Expected a JSON object in ' .. path
+    endif
+    for [name, item] in items(data)
+        if type(item) != v:t_dict || !Revision(get(item, 'commit', '')) || type(get(item, 'repo', 0)) != v:t_string
+            throw 'Invalid lock entry: ' .. name
+        endif
+    endfor
+    return data
+enddef
+
+def Checkout(name: string, sha: string): string
+    return root .. '/versions/' .. name .. '/' .. sha
+enddef
+
+def Package(name: string, sha: string): string
+    return Checkout(name, sha) .. '/pack/packview/opt/pv_' .. name
+enddef
+
+def Locked(name: string): string
+    var entry = get(locks, name, {})
+    return get(entry, 'repo', '') ==# specs[name].repo ? get(entry, 'commit', '') : ''
+enddef
+
+def Visit(name: string, all: dict<dict<any>>, visited: dict<number>)
+    if !has_key(all, name)
+        throw 'Unknown dependency: ' .. name
+    endif
+    if get(visited, name, 0) == 1
+        throw 'Dependency cycle at ' .. name
+    elseif get(visited, name, 0) == 2
+        return
+    endif
+    visited[name] = 1
+    for dep in all[name].depends
+        Visit(dep, all, visited)
+        if all[name].enabled && !all[dep].enabled
+            throw name .. ' depends on disabled plugin ' .. dep
+        endif
+    endfor
+    visited[name] = 2
+enddef
+
+def RemoveStub(cmd: string)
+    if has_key(stubs, cmd)
+        if exists(':' .. cmd) == 2 && execute('command ' .. cmd) =~# 'packview#Trigger('
+            execute 'delcommand ' .. cmd
+        endif
+        remove(stubs, cmd)
+    endif
+enddef
+
+export def Reload()
+    var nextconfig = Path(get(g:, 'packview_config', DefaultDir() .. '/packview.json'))
+    var nextroot = Path(get(g:, 'packview_root', DefaultDir() .. '/packview-data'))
+    var nextlock = Path(get(g:, 'packview_lock', nextconfig .. '.lock'))
+    if initialized && (nextroot !=# root || nextlock !=# lockfile)
+        throw 'Restart Vim to change the package root or lockfile'
+    endif
+    var raw = filereadable(nextconfig) ? ReadJson(nextconfig) : []
+    if type(raw) != v:t_list
+        throw 'Expected a JSON array in ' .. nextconfig
+    endif
+    var next: dict<dict<any>> = {}
+    var names: list<string> = []
+    var owners: dict<string> = {}
+    for item in raw
+        if type(item) != v:t_dict || type(get(item, 'repo', 0)) != v:t_string
+            throw 'Every plugin needs a repo string'
+        endif
+        for field in keys(item)
+            if index(['repo', 'name', 'enabled', 'lazy', 'branch', 'commit', 'depends', 'commands', 'filetypes'], field) < 0
+                throw 'Unknown plugin option: ' .. field
+            endif
+        endfor
+        var repo = Repo(item.repo)
+        var name = get(item, 'name', fnamemodify(repo, ':t')->substitute('\.git$', '', ''))
+        if type(name) != v:t_string || name !~# '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || has_key(next, name) || index(mapnew(names, (_, n) => tolower(n)), tolower(name)) >= 0
+            throw 'Duplicate or invalid plugin name: ' .. string(name)
+        endif
+        var spec = extend({enabled: true, lazy: false, branch: '', commit: '', commands: [], filetypes: [], depends: []}, copy(item))
+        spec.repo = repo
+        if type(spec.enabled) != v:t_bool || type(spec.lazy) != v:t_bool || type(spec.branch) != v:t_string || type(spec.commit) != v:t_string
+            throw 'Invalid options for ' .. name
+        endif
+        if spec.branch != '' && (spec.commit != '' || spec.branch !~# '^[A-Za-z0-9_][A-Za-z0-9_./-]*$')
+            throw 'Invalid or conflicting branch for ' .. name
+        endif
+        if spec.commit != '' && !Revision(spec.commit)
+            throw 'Expected full commit SHA for ' .. name
+        endif
+        for key in ['commands', 'filetypes', 'depends']
+            if type(spec[key]) != v:t_list
+                throw 'Expected list for ' .. name .. '.' .. key
+            endif
+            for value in spec[key]
+                if type(value) != v:t_string || empty(value)
+                    throw 'Expected nonempty strings in ' .. key
+                endif
+            endfor
+        endfor
+        for cmd in spec.commands
+            if cmd !~# '^[A-Z][A-Za-z0-9]*$'
+                throw 'Invalid command: ' .. cmd
+            endif
+            if spec.enabled
+                if has_key(owners, cmd)
+                    throw 'Duplicate trigger: ' .. cmd
+                endif
+                if !has_key(stubs, cmd) && !has_key(active, name) && exists(':' .. cmd) == 2
+                    throw 'Command already exists: ' .. cmd
+                endif
+                owners[cmd] = name
+            endif
+        endfor
+        next[name] = spec
+        add(names, name)
+    endfor
+    var visited: dict<number> = {}
+    for name in names
+        Visit(name, next, visited)
+    endfor
+    var nextlocks = ReadLocks(nextlock)
+    for cmd in keys(stubs)
+        RemoveStub(cmd)
+    endfor
+    specs = next
+    order = names
+    locks = nextlocks
+    config = nextconfig
+    root = nextroot
+    lockfile = nextlock
+    initialized = true
+    if get(g:, 'packview_worker', false)
+        return
+    endif
+    for name in order
+        var spec = specs[name]
+        if !spec.enabled || has_key(active, name)
+            continue
+        endif
+        for cmd in spec.commands
+            execute $'command! -nargs=* -bang -bar -range {cmd} call packview#Trigger("{name}", "{cmd}", <q-args>, <q-bang>, <range>, <line1>, <line2>, <q-mods>)'
+            stubs[cmd] = name
+        endfor
+        if !spec.lazy && empty(spec.commands) && empty(spec.filetypes) && Ready(name)
+            TryLoad(name, 'startup/config')
+        endif
+    endfor
+    OnFiletype(&filetype)
+    Refresh()
+enddef
+
+def Ready(name: string): bool
+    var sha = Locked(name)
+    return sha != '' && isdirectory(Package(name, sha) .. '/.git')
+enddef
+
+def TryLoad(name: string, reason: string)
+    try
+        Load(name, reason)
+    catch
+        echohl ErrorMsg
+        echomsg v:exception
+        echohl None
+    endtry
+enddef
+
+export def Load(name: string, reason: string)
+    if !has_key(specs, name) || !specs[name].enabled
+        throw 'Plugin absent or disabled: ' .. name
+    endif
+    if has_key(failures, name)
+        throw 'Restart after load error: ' .. failures[name]
+    endif
+    if has_key(active, name)
+        return
+    endif
+    if !Ready(name)
+        throw 'Run :PackviewInstall for ' .. name
+    endif
+    for dep in specs[name].depends
+        Load(dep, 'dependency of ' .. name)
+    endfor
+    for cmd in specs[name].commands
+        RemoveStub(cmd)
+    endfor
+    var sha = Locked(name)
+    var base = Checkout(name, sha)->substitute('\\', '/', 'g')
+    var start = reltime()
+    active[name] = {commit: sha, repo: specs[name].repo, reason: reason, ms: 0.0}
+    try
+        &packpath = escape(base, ',') .. ',' .. &packpath
+        execute 'packadd pv_' .. name
+        active[name].ms = reltimefloat(reltime(start)) * 1000
+        Refresh()
+    catch
+        failures[name] = v:exception
+        throw 'Loading ' .. name .. ' failed: ' .. v:exception
+    endtry
+enddef
+
+export def OnFiletype(ft: string)
+    if empty(ft)
+        return
+    endif
+    var loaded_now = false
+    for name in order
+        if specs[name].enabled && index(specs[name].filetypes, ft) >= 0 && Ready(name) && !has_key(active, name)
+            TryLoad(name, 'filetype ' .. ft)
+            loaded_now = loaded_now || (has_key(active, name) && !has_key(failures, name))
+        endif
+    endfor
+    if loaded_now
+        # Stock handlers may have run before this package joined runtimepath.
+        for group in ['filetypeplugin', 'filetypeindent']
+            if exists('#' .. group .. '#FileType')
+                execute 'doautocmd <nomodeline> ' .. group .. ' FileType ' .. fnameescape(ft)
+            endif
+        endfor
+    endif
+enddef
+
+export def Trigger(name: string, cmd: string, args: string, bang: string, count: number, first: number, last: number, mods: string)
+    Load(name, 'command ' .. cmd)
+    if exists(':' .. cmd) != 2
+        throw name .. ' did not define :' .. cmd
+    endif
+    var prefix = count == 0 ? '' : (count == 1 ? string(last) : $'{first},{last}')
+    execute mods .. ' :' .. prefix .. cmd .. bang .. ' ' .. args
+enddef
+
+def Git(args: list<string>): string
+    var out = tempname()
+    var err = tempname()
+    var job: job
+    try
+        var git = has('win32') ? ['git', '-c', 'core.longpaths=true'] : ['git']
+        job = job_start(git + args, {out_io: 'file', out_name: out, err_io: 'file', err_name: err, in_io: 'null', env: {GIT_TERMINAL_PROMPT: '0'}})
+        if job_status(job) ==# 'fail'
+            throw 'Cannot start Git'
+        endif
+        while job_status(job) ==# 'run'
+            sleep 10m
+        endwhile
+        if job_info(job).exitval != 0
+            throw 'Git ' .. args[0] .. ': ' .. join(readfile(err), ' ')
+        endif
+        return join(readfile(out), "\n")
+    finally
+        if job_status(job) ==# 'run'
+            job_stop(job, 'kill')
+        endif
+        delete(out)
+        delete(err)
+    endtry
+enddef
+
+def InstallVersion(name: string, sha: string)
+    var dest = Checkout(name, sha)
+    var installed = Package(name, sha)
+    if isdirectory(installed .. '/.git')
+        if Git(['-C', installed, 'rev-parse', 'HEAD']) !=# sha || !empty(Git(['-C', installed, 'status', '--porcelain', '--untracked-files=no']))
+            throw 'Managed checkout has local changes or a different HEAD: ' .. installed
+        endif
+        return
+    endif
+    mkdir(fnamemodify(dest, ':h'), 'p')
+    var stage = root .. '/.stage-' .. getpid()
+    if isdirectory(stage) || isdirectory(dest)
+        throw 'Inspect incomplete directory: ' .. dest
+    endif
+    var packdir = stage .. '/pack/packview/opt'
+    mkdir(packdir, 'p')
+    var target = packdir .. '/pv_' .. name
+    try
+        var source = specs[name].repo
+        if isdirectory(source)
+            # Bundle local repositories so the managed checkout is independent
+            # of source worktrees, alternates and filesystem hard links.
+            var bundle = stage .. '/source.bundle'
+            Git(['-C', source, 'bundle', 'create', bundle, '--all'])
+            source = bundle
+        endif
+        Git(['clone', '--no-checkout', '--', source, target])
+        if source !=# specs[name].repo
+            Git(['-C', target, 'remote', 'set-url', 'origin', specs[name].repo])
+            delete(source)
+        endif
+        Git(['-C', target, 'checkout', '--detach', sha])
+        if filereadable(target .. '/.gitmodules')
+            Git(['-C', target, 'submodule', 'update', '--init', '--recursive'])
+        endif
+        if isdirectory(target .. '/doc') && !empty(glob(target .. '/doc/*.txt')) && !filereadable(target .. '/doc/tags')
+            execute 'helptags ' .. fnameescape(target .. '/doc')
+        endif
+        if Git(['-C', target, 'rev-parse', 'HEAD']) !=# sha || (!isdirectory(dest) && rename(stage, dest) != 0)
+            throw 'Could not publish checkout for ' .. name
+        endif
+    finally
+        if isdirectory(stage)
+            delete(stage, 'rf')
+        endif
+    endtry
+enddef
+
+export def Sync(mode: string, selected: list<string>)
+    Reload()
+    if !filereadable(config)
+        throw 'Create a plugin manifest at ' .. config
+    endif
+    for name in selected
+        if !has_key(specs, name) || !specs[name].enabled
+            throw 'Unknown or disabled plugin: ' .. name
+        endif
+    endfor
+    mkdir(root, 'p')
+    var guard = lockfile .. '.busy'
+    if isdirectory(guard) || mkdir(guard) != 1
+        throw 'Another sync owns ' .. guard
+    endif
+    var tmp = lockfile .. '.new-' .. getpid()
+    try
+        var updated = ReadLocks(lockfile)
+        for name in order
+            var spec = specs[name]
+            if !spec.enabled || (!empty(selected) && index(selected, name) < 0)
+                continue
+            endif
+            if get(g:, 'packview_worker', false)
+                writefile([mode .. ' ' .. name], $PACKVIEW_PROGRESS)
+            endif
+            var old = get(updated, name, {})
+            var sha = get(old, 'repo', '') ==# spec.repo ? get(old, 'commit', '') : ''
+            if mode ==# 'restore' && empty(sha)
+                throw 'Missing matching lock entry for ' .. name
+            endif
+            if mode !=# 'update' && !empty(sha) && !empty(spec.commit) && spec.commit !=# sha
+                throw 'Pin differs from lock: run :PackviewUpdate ' .. name
+            endif
+            if empty(sha) || mode ==# 'update'
+                sha = spec.commit
+                if empty(sha)
+                    var ref = empty(spec.branch) ? 'HEAD' : 'refs/heads/' .. spec.branch
+                    if isdirectory(spec.repo)
+                        sha = Git(['-C', spec.repo, 'rev-parse', '--verify', ref .. '^{commit}'])
+                    else
+                        var reply = Git(['ls-remote', '--exit-code', '--', spec.repo, ref])
+                        sha = matchstr(reply, '^\x\{40}\ze\s')
+                    endif
+                    if !Revision(sha)
+                        throw 'Unable to resolve ' .. ref .. ' for ' .. name
+                    endif
+                endif
+            endif
+            InstallVersion(name, sha)
+            updated[name] = {repo: spec.repo, commit: sha}
+        endfor
+        if mode !=# 'restore'
+            var entries: list<string> = []
+            for key in sort(keys(updated))
+                add(entries, '  ' .. json_encode(key) .. ': ' .. json_encode({repo: updated[key].repo, commit: updated[key].commit}))
+            endfor
+            var contents = ['{'] + (empty(entries) ? [] : split(join(entries, ",\n"), "\n")) + ['}']
+            if writefile(contents, tmp, 's') != 0 || rename(tmp, lockfile) != 0
+                throw 'Cannot write lockfile: ' .. lockfile
+            endif
+        endif
+    finally
+        delete(tmp)
+        delete(guard, 'd')
+    endtry
+    Reload()
+enddef
+
+def Poll(timer: number)
+    if pending && filereadable(progress_file)
+        var lines = readfile(progress_file)
+        if !empty(lines) && operation !=# lines[0]
+            operation = lines[0]
+            Refresh()
+        endif
+    endif
+enddef
+
+def Finished(child: job, code: number)
+    pending = false
+    timer_stop(poll_timer)
+    try
+        if code != 0
+            var message = filereadable(result_file) ? join(readfile(result_file), ' ') : 'Worker exited ' .. code
+            throw message
+        endif
+        operation = 'Sync complete'
+        Reload()
+    catch
+        operation = 'Sync error: ' .. v:exception
+        echohl ErrorMsg
+        echomsg operation
+        echohl None
+    finally
+        delete(result_file)
+        delete(progress_file)
+        Refresh()
+    endtry
+enddef
+
+export def Run(mode: string, names: list<string>, bang: string)
+    if pending
+        throw 'A Packview operation is already running'
+    endif
+    if bang ==# '!'
+        Sync(mode, names)
+        return
+    endif
+    Reload()
+    if !filereadable(config)
+        throw 'Create a plugin manifest at ' .. config
+    endif
+    result_file = tempname()
+    progress_file = tempname()
+    var env = {PACKVIEW_CONFIG: config, PACKVIEW_ROOT: root, PACKVIEW_LOCK: lockfile,
+        PACKVIEW_MODE: mode, PACKVIEW_NAMES: json_encode(names), PACKVIEW_MANAGER: manager,
+        PACKVIEW_PROGRESS: progress_file, PACKVIEW_RESULT: result_file}
+    worker = job_start([v:progpath, '-f', '-Nu', 'NONE', '-U', 'NONE', '-i', 'NONE', '-n', '-es',
+        '-S', manager .. '/autoload/packview_worker.vim'], {env: env, exit_cb: Finished, stoponexit: ''})
+    if job_status(worker) ==# 'fail'
+        throw 'Could not start Packview worker'
+    endif
+    pending = true
+    operation = 'Starting ' .. mode
+    poll_timer = timer_start(200, Poll, {repeat: -1})
+    Refresh()
+enddef
+
+export def Status(): list<dict<any>>
+    var rows: list<dict<any>> = []
+    for name in order + filter(keys(active), (_, n) => !has_key(specs, n))->sort()
+        var loaded = get(active, name, {})
+        var enabled = has_key(specs, name) && specs[name].enabled
+        var sha = has_key(specs, name) ? Locked(name) : ''
+        var state = ''
+        if has_key(failures, name)
+            state = 'load error; restart'
+        elseif !empty(loaded) && (!enabled || sha !=# loaded.commit || specs[name].repo !=# loaded.repo)
+            state = 'restart required'
+        elseif !enabled
+            state = 'disabled'
+        elseif !empty(loaded)
+            state = 'loaded'
+        elseif Ready(name)
+            state = 'waiting'
+        else
+            state = 'missing'
+        endif
+        var why = get(loaded, 'reason', '')
+        if state ==# 'waiting'
+            why = join(specs[name].commands + specs[name].filetypes, ', ')
+            if empty(why)
+                why = 'manual/dependency'
+            endif
+        endif
+        add(rows, {name: name, state: state, enabled: enabled, locked: sha, loaded: get(loaded, 'commit', ''), reason: get(failures, name, why), ms: get(loaded, 'ms', 0.0)})
+    endfor
+    return rows
+enddef
+
+const menu = [['Plugins', '1'], ['Install', 'i'], ['Update', 'u'], ['Restore', 'R'], ['Reload', 'r'], ['Profile', 'p'], ['Help', '?']]
+
+def Palette()
+    var basic = (has('win32') && !has('gui_running') && !&termguicolors) || str2nr(&t_Co) < 256
+    execute 'highlight default PackviewSurface guifg=#cad3ed guibg=#202334 ' .. (basic ? 'ctermfg=White ctermbg=Black' : 'ctermfg=252 ctermbg=235')
+    execute 'highlight default PackviewBrand guifg=#171925 guibg=#ffa77d gui=bold ' .. (basic ? 'ctermfg=Black ctermbg=Yellow' : 'ctermfg=16 ctermbg=215') .. ' cterm=bold'
+    execute 'highlight default PackviewChip guifg=#d4d9ef guibg=#35394f ' .. (basic ? 'ctermfg=White ctermbg=DarkBlue' : 'ctermfg=253 ctermbg=238')
+    execute 'highlight default PackviewActive guifg=#18222a guibg=#8bd5ca gui=bold ' .. (basic ? 'ctermfg=Black ctermbg=Cyan' : 'ctermfg=16 ctermbg=116') .. ' cterm=bold'
+    execute 'highlight default PackviewFocus guibg=#30364d ' .. (basic ? 'ctermbg=DarkBlue' : 'ctermbg=238')
+    execute 'highlight default PackviewHeader guifg=#cad3f5 gui=bold ' .. (basic ? 'ctermfg=White' : 'ctermfg=253') .. ' cterm=bold'
+    execute 'highlight default PackviewTeal guifg=#8bd5ca ' .. (basic ? 'ctermfg=Cyan' : 'ctermfg=116')
+    execute 'highlight default PackviewAccent guifg=#91cfff ' .. (basic ? 'ctermfg=LightBlue' : 'ctermfg=117')
+    execute 'highlight default PackviewMuted guifg=#a3aac7 ' .. (basic ? 'ctermfg=Gray' : 'ctermfg=146')
+    execute 'highlight default PackviewWarn guifg=#ffaf87 ' .. (basic ? 'ctermfg=Yellow' : 'ctermfg=215')
+    for tone in ['Brand', 'Chip', 'Active', 'Header', 'Teal', 'Accent', 'Muted', 'Warn']
+        var name = 'Packview' .. tone
+        if empty(prop_type_get(name, {bufnr: panel}))
+            prop_type_add(name, {bufnr: panel, highlight: name})
+        endif
+    endfor
+enddef
+
+# Each row is assembled from text spans. Vim properties use byte offsets;
+# display width determines when a toolbar button moves to the next line.
+def Span(lines: list<string>, marks: list<dict<any>>, value: string, tone: string)
+    var col = strlen(lines[-1]) + 1
+    lines[-1] ..= value
+    if !empty(value) && !empty(tone)
+        add(marks, {line: len(lines), col: col, length: strlen(value), type: 'Packview' .. tone})
+    endif
+enddef
+
+def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>)
+    add(lines, '    ')
+    targets[string(len(lines))] = row.name
+    var icon = row.state ==# 'loaded' ? '● ' : (row.state =~# 'error\|restart' ? '! ' : '○ ')
+    Span(lines, marks, icon, row.state =~# 'error\|restart\|missing' ? 'Warn' : 'Teal')
+    Span(lines, marks, row.name, 'Header')
+    if !empty(row.loaded)
+        Span(lines, marks, printf('   %.2f ms', row.ms), 'Accent')
+    endif
+    if !empty(row.reason)
+        Span(lines, marks, '   ' .. row.reason, 'Muted')
+    endif
+    if get(expanded, row.name, false)
+        var spec = get(specs, row.name, {})
+        var info = [['Source', get(spec, 'repo', get(get(active, row.name, {}), 'repo', ''))],
+            ['State', row.state], ['Loaded', row.loaded], ['Locked', row.locked],
+            ['Depends', join(get(spec, 'depends', []), ', ')]]
+        for field in info
+            if !empty(field[1])
+                add(lines, '      ')
+                targets[string(len(lines))] = row.name
+                Span(lines, marks, printf('%-9s', field[0]), 'Muted')
+                Span(lines, marks, field[1], 'Accent')
+            endif
+        endfor
+    endif
+enddef
+def Refresh()
+    var wins = panel > 0 ? win_findbuf(panel) : []
+    if empty(wins) || painting
+        return
+    endif
+    painting = true
+    try
+        var win = wins[0]
+        var width = getwininfo(win)[0].width
+        var oldline = getcurpos(win)[1]
+        var selected = get(targets, string(oldline), '')
+        var rows = Status()
+        var loaded = filter(copy(rows), (_, row) => !empty(row.loaded))
+        var lines = ['  ']
+        var marks: list<dict<any>> = []
+        targets = {}
+        buttons = []
+        Span(lines, marks, ' Packview ', 'Brand')
+        for [label, key] in menu
+            var chip = $' {label} ({key}) '
+            if strdisplaywidth(lines[-1] .. chip) + 2 > width
+                add(lines, '  ')
+            else
+                lines[-1] ..= ' '
+            endif
+            var col = strlen(lines[-1]) + 1
+            add(buttons, {lnum: len(lines), col: col, endcol: col + strlen(chip), action: label})
+            Span(lines, marks, chip, label ==# view ? 'Active' : 'Chip')
+        endfor
+        add(lines, '')
+        add(lines, '  ')
+        Span(lines, marks, printf('%d plugin%s', len(rows), len(rows) == 1 ? '' : 's'), 'Header')
+        Span(lines, marks, $'   {len(loaded)} loaded', 'Muted')
+        if !empty(operation)
+            add(lines, '  ')
+            Span(lines, marks, operation, operation =~? 'error' ? 'Warn' : 'Teal')
+        endif
+        if view ==# 'Help'
+            add(lines, '')
+            add(lines, '  ')
+            Span(lines, marks, 'Keyboard', 'Header')
+            for item in [['j / k', 'Select next / previous plugin'], ['Enter', 'Expand plugin or activate toolbar button'],
+                    ['L / U', 'Load / update selected plugin'], ['i / u / R', 'Install / update all / restore locked revisions'],
+                    ['r / e', 'Reload / edit manifest'], ['1 / p / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
+                add(lines, '    ')
+                Span(lines, marks, printf('%-12s', item[0]), 'Accent')
+                Span(lines, marks, item[1], 'Header')
+            endfor
+        else
+            var sections: list<list<string>> = [['Load errors', 'load error; restart'], ['Restart required', 'restart required'],
+                ['Missing', 'missing'], ['Loaded', 'loaded'], ['Waiting', 'waiting'], ['Disabled', 'disabled']]
+            if view ==# 'Profile'
+                sections = [['Load time · slowest first', 'profile']]
+                sort(loaded, (a, b) => a.ms == b.ms ? 0 : (a.ms > b.ms ? -1 : 1))
+            endif
+            for [label, state] in sections
+                var group = state ==# 'profile' ? loaded : filter(copy(rows), (_, row) => row.state ==# state)
+                if empty(group)
+                    continue
+                endif
+                add(lines, '')
+                add(lines, '  ')
+                Span(lines, marks, label, 'Header')
+                Span(lines, marks, $'  ({len(group)})', 'Muted')
+                for row in group
+                    PluginRow(lines, marks, row)
+                    if state ==# 'profile' && width >= 64 && loaded[0].ms > 0
+                        var cells = max([1, float2nr(12 * row.ms / loaded[0].ms)])
+                        add(lines, '      ')
+                        targets[string(len(lines))] = row.name
+                        Span(lines, marks, repeat('━', cells), 'Teal')
+                    endif
+                endfor
+            endfor
+            if empty(rows) || (view ==# 'Profile' && empty(loaded))
+                add(lines, '')
+                add(lines, empty(rows) ? '  No plugins declared. Press e to edit the manifest.' : '  No plugins loaded yet.')
+            endif
+        endif
+        setbufvar(panel, '&modifiable', 1)
+        prop_clear(1, len(getbufline(panel, 1, '$')), {bufnr: panel})
+        setbufline(panel, 1, lines)
+        if len(getbufline(panel, 1, '$')) > len(lines)
+            deletebufline(panel, len(lines) + 1, '$')
+        endif
+        for mark in marks
+            prop_add(mark.line, mark.col, {bufnr: panel, type: mark.type, length: mark.length})
+        endfor
+        if !empty(selected) && get(targets, string(oldline), '') !=# selected
+            for lnum in range(1, len(lines))
+                if get(targets, string(lnum), '') ==# selected
+                    win_execute(win, $'call cursor({lnum}, 5)')
+                    break
+                endif
+            endfor
+        endif
+    finally
+        setbufvar(panel, '&modifiable', 0)
+        painting = false
+    endtry
+enddef
+
+export def Redraw()
+    if panel > 0 && bufloaded(panel)
+        Palette()
+        Refresh()
+    endif
+enddef
+export def Dashboard()
+    if !initialized
+        Reload()
+    endif
+    var wins = panel > 0 ? win_findbuf(panel) : []
+    if !empty(wins)
+        win_gotoid(wins[0])
+    else
+        tabnew
+        panel = bufnr()
+        view = 'Plugins'
+        targets = {}
+        expanded = {}
+        setlocal buftype=nofile bufhidden=wipe nobuflisted noswapfile wrap linebreak breakindent
+        setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nolist nospell
+        setlocal nocursorcolumn nocursorline colorcolumn= wincolor=PackviewSurface
+        &l:statusline = '  Packview  %=%<Enter details   ·   ? help   ·   q close  '
+        &l:fillchars = 'eob: '
+        file [Packview]
+        Palette()
+        nnoremap <silent><buffer> q <Cmd>call packview#Close()<CR>
+        nnoremap <silent><buffer> <Esc> <Cmd>call packview#Close()<CR>
+        nnoremap <silent><buffer> <CR> <Cmd>call packview#Activate()<CR>
+        nnoremap <silent><buffer> <LeftMouse> <LeftMouse><Cmd>call packview#Activate()<CR>
+        nnoremap <silent><buffer> j <Cmd>call packview#Move(1)<CR>
+        nnoremap <silent><buffer> k <Cmd>call packview#Move(-1)<CR>
+        nnoremap <silent><buffer> L <Cmd>call packview#Row('load')<CR>
+        nnoremap <silent><buffer> U <Cmd>call packview#Row('update')<CR>
+        nnoremap <silent><buffer> e <Cmd>call packview#Edit()<CR>
+        nnoremap <silent><buffer> r <Cmd>PackviewReload<CR>
+        nnoremap <silent><buffer> i <Cmd>PackviewInstall<CR>
+        nnoremap <silent><buffer> u <Cmd>PackviewUpdate<CR>
+        nnoremap <silent><buffer> R <Cmd>PackviewRestore<CR>
+        nnoremap <silent><buffer> 1 <Cmd>call packview#Page('Plugins')<CR>
+        nnoremap <silent><buffer> p <Cmd>call packview#Page('Profile')<CR>
+        nnoremap <silent><buffer> ? <Cmd>call packview#Page('Help')<CR>
+        augroup packview_dashboard
+            autocmd!
+            autocmd CursorMoved <buffer> call packview#Focus()
+            autocmd VimResized,ColorScheme * call packview#Redraw()
+        augroup END
+    endif
+    Refresh()
+enddef
+
+export def Focus()
+    if exists('w:packview_focus')
+        matchdelete(w:packview_focus)
+        unlet w:packview_focus
+    endif
+    if has_key(targets, string(line('.')))
+        w:packview_focus = matchaddpos('PackviewFocus', [line('.')], -5)
+    endif
+enddef
+
+export def Close()
+    if tabpagenr('$') == 1 && winnr('$') == 1
+        enew
+    else
+        close
+    endif
+enddef
+
+export def Edit()
+    execute 'edit ' .. fnameescape(config)
+enddef
+
+export def Page(name: string)
+    view = name
+    Refresh()
+    cursor(1, 3)
+enddef
+
+export def Move(step: number)
+    var at = line('.')
+    var current = get(targets, string(at), '')
+    while at + step >= 1 && at + step <= line('$')
+        at += step
+        var name = get(targets, string(at), '')
+        if !empty(name) && name !=# current
+            while at > 1 && get(targets, string(at - 1), '') ==# name
+                at -= 1
+            endwhile
+            cursor(at, 5)
+            return
+        endif
+    endwhile
+enddef
+
+export def Activate()
+    for button in buttons
+        if line('.') == button.lnum && col('.') >= button.col && col('.') < button.endcol
+            if index(['Plugins', 'Profile', 'Help'], button.action) >= 0
+                Page(button.action)
+            elseif button.action ==# 'Reload'
+                Reload()
+            else
+                Run(tolower(button.action), [], '')
+            endif
+            return
+        endif
+    endfor
+    Row('details')
+enddef
+
+export def Row(action: string)
+    var name = get(targets, string(line('.')), '')
+    if empty(name)
+        return
+    endif
+    if action ==# 'load'
+        Load(name, 'dashboard')
+    elseif action ==# 'update'
+        Run('update', [name], '')
+    else
+        expanded[name] = !get(expanded, name, false)
+    endif
+    Refresh()
+enddef

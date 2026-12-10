@@ -1,0 +1,15 @@
+set nocompatible
+if exists('+termguicolors')
+    try
+        set termguicolors
+    catch /^Vim\%((\a\+)\)\=:E954:/
+        " Windows console sessions without RGB use Packview's ANSI palette.
+    endtry
+endif
+let s:example = expand('<sfile>:p:h')
+execute 'set runtimepath^=' . fnameescape(fnamemodify(s:example, ':h'))
+let g:packview_config = s:example . '/plugins.json'
+let g:packview_root = expand('~/packview-demo-data')
+let g:packview_lock = expand('~/packview-demo.lock.json')
+filetype plugin indent on
+syntax enable

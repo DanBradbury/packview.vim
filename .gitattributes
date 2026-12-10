@@ -1,0 +1,4 @@
+* text=auto
+*.vim text eol=lf
+vimrc text eol=lf
+*.py text eol=lf
