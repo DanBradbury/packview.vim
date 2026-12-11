@@ -8,7 +8,12 @@ if exists('+termguicolors')
 endif
 let s:example = expand('<sfile>:p:h')
 execute 'set runtimepath^=' . fnameescape(fnamemodify(s:example, ':h'))
-let g:packview_config = s:example . '/plugins.json'
+let g:packview_plugins = [
+      \ {'repo': 'preservim/nerdtree', 'commands': ['NERDTreeToggle']},
+      \ {'repo': 'tpope/vim-fugitive'},
+      \ {'repo': 'junegunn/vader.vim', 'commands': ['Vader'], 'filetypes': ['vader']},
+      \ {'repo': 'junegunn/goyo.vim', 'enabled': v:false},
+      \ ]
 let g:packview_root = expand('~/packview-demo-data')
 let g:packview_lock = expand('~/packview-demo.lock.json')
 filetype plugin indent on

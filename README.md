@@ -1,6 +1,6 @@
 # Packview
 
-A plugin manager for mainline Vim, written in Vim9 script. Declare plugins in JSON, commit their exact Git revisions in a lockfile, and use `:Packview` to inspect what actually loaded in this Vim process. The interface takes inspiration from [vim-plug](https://github.com/junegunn/vim-plug) and [lazy.nvim](https://github.com/folke/lazy.nvim).
+A plugin manager for mainline Vim, written in Vim9 script. Declare plugins in your vimrc and use `:Packview` to inspect what actually loaded in this Vim process. The interface takes inspiration from [vim-plug](https://github.com/junegunn/vim-plug) and [lazy.nvim](https://github.com/folke/lazy.nvim).
 
 ## Install
 
@@ -22,16 +22,37 @@ git clone https://github.com/DanBradbury/packview.vim.git ~/.vim/pack/local/star
 
 If installing from the release zip, extract its `packview.vim` folder into the same `pack/local/start` directory. The file `plugin/packview.vim` should sit directly inside `packview.vim`.
 
-Start Vim or gVim normally and run `:Packview`. Press **e** to edit your manifest. For a fresh setup, save this example and run `:PackviewInstall`.
+Add your plugins to your vimrc. Restart Vim and run `:PackviewInstall`.
 
-```json
-[
-  {"repo": "tpope/vim-fugitive"},
-  {"repo": "preservim/nerdtree", "commands": ["NERDTreeToggle"]}
-]
+```vim
+let g:packview_plugins = [
+      \ {'repo': 'tpope/vim-fugitive'},
+      \ {'repo': 'preservim/nerdtree', 'commands': ['NERDTreeToggle']},
+      \ ]
+
+nnoremap <Leader>n :NERDTreeToggle<CR>
 ```
 
-Fugitive loads when installation finishes. NERDTree waits for `:NERDTreeToggle`. Reopen `:Packview` to inspect their state. Commit the manifest and its adjacent `.lock` file together to reproduce the setup with `:PackviewRestore`. Use a single manager for each plugin.
+Fugitive loads when installation finishes. NERDTree loads on the first `:NERDTreeToggle`. Open `:Packview` to inspect them.
+
+## Set up another machine
+
+Sync your vimrc, install Packview, and run `:PackviewInstall`. Each machine generates its own `packview.lock` recording the revisions it selected. A fresh install takes the current tip of each plugin's branch unless you specify a `commit` in your vimrc.
+
+Subsequent installs reuse those local revisions. Run `:PackviewUpdate nerdtree` to update NERDTree on this machine, or `:PackviewUpdate` to update all enabled plugins. Use `:PackviewRestore` to reinstall the exact revisions already recorded locally.
+
+The default lockfile is `~/vimfiles/packview.lock` on Windows and `~/.vim/packview.lock` on Unix. If you track that directory in a dotfiles repo, you can add `packview.lock` to its `.gitignore`. Set `g:packview_lock` to choose a different local path.
+
+## Adopt an existing setup
+
+Open `:Packview` with your usual vimrc. **Discovered** lists native `start` and `opt` packages on Vim's `packpath` and declarations from vim-plug or Vundle. Press **Enter** for the directory.
+
+1. Press **Space** to mark the plugins you want, then **m** to review them together. For a single plugin, press **m** on its row.
+2. Review the generated vimrc block and the commit for each plugin. Packview reads the installed Git checkout's `HEAD`. For a ZIP installation, supply the source repository and the full commit you installed. Press **q** to cancel the review.
+3. Press **a** to record the reviewed revisions in the lockfile and append the declarations to your vimrc buffer. Save the vimrc with `:write`. The captured revisions go in the lockfile, so ordinary declarations can still receive updates.
+4. Comment out the old `Plug` or `Plugin` declarations. For a native package, move the old directory outside `pack/*/{start,opt}`. Restart Vim and run `:PackviewInstall`. It reuses the revisions recorded during adoption. Keep the old checkout until you have verified the managed plugin.
+
+A vim-plug `on` command such as `NERDTreeToggle` carries over as a command trigger. Native `opt` packages stay on demand. Use `:PackviewLoad name` for plugins you previously loaded with `:packadd`. Tags, build hooks, mapping triggers, and custom runtime directories need manual review. Local edits must be committed or set aside first, and the source repository must contain the revision you adopt.
 
 ## Try the example on Windows
 
@@ -41,7 +62,7 @@ From the repository root, launch the [example vimrc](example/vimrc) in PowerShel
 & 'C:/Program Files/Vim/vim.exe' -Nu ".\example\vimrc" +Packview
 ```
 
-The dashboard opens in a separate Vim session. Its [example manifest](example/plugins.json) declares NERDTree, Fugitive, Vader and a disabled Goyo. Press **i** to install. Run `:NERDTreeToggle` and reopen `:Packview` to see its trigger and load time. The demo uses `~/packview-demo-data` and `~/packview-demo.lock.json`. Edit the example manifest to experiment with enabling and disabling plugins.
+The dashboard opens in a separate Vim session. The example vimrc declares NERDTree, Fugitive, Vader and a disabled Goyo. Press **i** to install. Run `:NERDTreeToggle` and reopen `:Packview` to see its trigger and load time. The demo uses `~/packview-demo-data` and `~/packview-demo.lock.json`. Edit the example vimrc and restart to experiment with enabling and disabling plugins.
 
 ## Commands
 
@@ -51,14 +72,14 @@ The dashboard opens in a separate Vim session. Its [example manifest](example/pl
 | `:PackviewInstall` | Install enabled plugins. Reuse the lock wherever possible. Resolve a revision and create a lock entry for newly declared plugins. |
 | `:PackviewUpdate [name ...]` | Resolve current revisions for the selected plugins, or all enabled plugins if no names are supplied. Apply explicit pins and update the lock. |
 | `:PackviewRestore` | Install the revisions in the lock. Each enabled declaration needs a matching entry. |
-| `:PackviewReload` | Reread the manifest and lock. Validate them before replacing existing load rules. |
+| `:PackviewReload` | Read the current declarations and lock. Validate them before replacing existing load rules. |
 | `:PackviewLoad name` | Load an installed, enabled plugin and its dependencies immediately. |
 
 Install, update and restore run Git in a clean background Vim process. The dashboard reports the current plugin and completion or failure. Append `!` to these commands for a foreground operation that waits for completion and propagates errors to scripts. Git operations run sequentially within a sync.
 
-The dashboard opens in its own tab. Use **j/k** to move between plugins and **Enter** to expand the source, revisions and dependencies inline. Click toolbar buttons when Vim mouse support is enabled, or use their displayed keys. **p** opens a load-time profile ordered slowest first, **1** returns to the grouped plugin list, and **?** opens the key guide. **R** restores locked revisions. **L** loads the selected plugin, **U** updates it, **u** updates all, **i** installs, **e** edits the manifest, **r** rereads it, and **q** closes the panel. Load time measures the package load itself. Dependencies have their own rows and timings. Scripts can inspect the same data with `packview#Status()`.
+The dashboard opens in its own tab. Use **j/k** to move between plugins and **Enter** to expand the source, revisions and dependencies inline. Click toolbar buttons when Vim mouse support is enabled, or use their displayed keys. **p** opens a load-time profile ordered slowest first, **1** returns to the grouped plugin list, and **?** opens the key guide. **R** restores locked revisions. **L** loads the selected plugin, **U** updates it, **u** updates all, **i** installs, **e** edits the configuration, **r** reloads the current declarations, and **q** closes the panel. Load time measures the package load itself. Dependencies have their own rows and timings. Scripts can inspect the same data with `packview#Status()`.
 
-## Manifest
+## Plugin declaration fields
 
 | Field | Meaning |
 |---|---|
@@ -76,13 +97,15 @@ An enabled plugin with no triggers loads when the manager starts or when install
 
 ## Reproducibility and config reload
 
-The default manifest is `~/vimfiles/packview.json` on Windows and `~/.vim/packview.json` on Unix. The lockfile sits beside it with a `.lock` suffix. Commit both files. On another machine, install Packview, copy the files and run `:PackviewRestore`. Portable manifests use repository URLs. Local paths must exist on the other machine. Fresh installs require the locked Git objects and any pinned submodules to remain available.
+Packview reads `g:packview_plugins` after Vim has evaluated your vimrc. Restart after editing the vimrc, or evaluate the updated list yourself and run `:PackviewReload`. Background operations take a snapshot of the evaluated list, including machine-specific choices.
 
-Set `g:packview_config`, `g:packview_lock` or `g:packview_root` before the manager loads to override the locations. Package data defaults to `packview-data` beside the editor's default manifest location. Use one data root per independent setup. Git credentials use the existing Git configuration. Command-line terminal prompting is disabled in the worker.
+Existing JSON configurations still work. When `g:packview_plugins` is unset, Packview reads `g:packview_config` or an existing `packview.json` in the default Vim directory, and uses its adjacent `.lock` file. The [JSON example](example/plugins.json) shows the same fields. In JSON mode **m** drafts an entry for the selected plugin in the manifest. To switch, put the declarations in your vimrc, restart Vim and run `:PackviewInstall`. To reuse the revisions already selected on this machine, set `g:packview_lock` to the existing lockfile before restarting. A defined vimrc list, including an empty one, takes precedence.
+
+Set `g:packview_root` to override the package data directory. The default is `packview-data` inside `~/vimfiles` on Windows or `~/.vim` on Unix. Use one data root per independent setup. Use repository URLs for portable declarations. Absolute local paths must also exist on the other machine.
 
 Packview checks out each revision into its own native optional package and activates it with `:packadd`. Updates stage checkouts before replacing the lock, so a failure later in a batch leaves the previous selection intact. Existing checked-out revisions remain available for rollback and running Vim sessions. Sync checks the HEAD and tracked changes of existing target checkouts. Failed syncs can leave complete, unselected checkouts in the data root. There is currently no automatic pruning.
 
-To disable a plugin, set `"enabled": false`, save the manifest and run `:PackviewReload`. A waiting plugin loses its command triggers immediately. An already-loaded plugin shows **restart required**, as does a loaded plugin whose selected revision changes. Restarting applies the new selection cleanly. Vim plugins can register arbitrary commands, mappings, timers and autocommands, so Packview does not attempt a generic unload.
+To disable a plugin, set `'enabled': v:false` in the vimrc list and restart, or re-evaluate the list and run `:PackviewReload`. A waiting plugin loses its command triggers immediately. An already-loaded plugin shows **restart required**, as does a loaded plugin whose selected revision changes. Restarting applies the new selection cleanly. Vim plugins can register arbitrary commands, mappings, timers and autocommands, so Packview does not attempt a generic unload.
 
 Concurrent syncs using the same lockfile are rejected. If a worker is forcibly terminated, verify that no sync is running before removing a leftover `.busy` directory next to the lockfile.
 

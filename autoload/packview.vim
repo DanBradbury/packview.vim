@@ -1,5 +1,7 @@
 vim9script noclear
 
+import autoload 'packview/discovery.vim' as Discovery
+
 var specs: dict<dict<any>> = {}
 var order: list<string> = []
 var locks: dict<any> = {}
@@ -7,6 +9,7 @@ var active: dict<dict<any>> = {}
 var failures: dict<string> = {}
 var stubs: dict<string> = {}
 var config = ''
+var vimrc_path = ''
 var root = ''
 var lockfile = ''
 var initialized = false
@@ -14,6 +17,7 @@ var panel = -1
 var targets: dict<string> = {}
 var buttons: list<dict<any>> = []
 var expanded: dict<bool> = {}
+var discovered: list<dict<any>> = []
 var view = 'Plugins'
 var painting = false
 const manager = expand('<script>:p:h:h')->substitute('\\', '/', 'g')
@@ -23,6 +27,8 @@ var worker: job
 var poll_timer = -1
 var progress_file = ''
 var result_file = ''
+var snapshot = ''
+var marked: dict<bool> = {}
 
 def DefaultDir(): string
     return expand(has('win32') ? '~/vimfiles' : '~/.vim')
@@ -103,16 +109,40 @@ def RemoveStub(cmd: string)
     endif
 enddef
 
+def Vimrc(): string
+    if !empty($MYVIMRC) && Path($MYVIMRC) !=? Path($VIMRUNTIME .. '/defaults.vim')
+        return Path($MYVIMRC)
+    endif
+    # Vim can leave $MYVIMRC unset for an explicit -u startup file.
+    for i in range(len(v:argv) - 1)
+        if v:argv[i] =~# '^-[A-Za-z]*u$' && index(['NONE', 'NORC', 'DEFAULTS'], v:argv[i + 1]) < 0
+            return Path(v:argv[i + 1])
+        endif
+    endfor
+    return Path(has('win32') ? '~/_vimrc' : '~/.vimrc')
+enddef
+
+def ConfigPath(): string
+    if exists('g:packview_plugins')
+        return ''
+    endif
+    var legacy = Path(get(g:, 'packview_config', DefaultDir() .. '/packview.json'))
+    return exists('g:packview_config') || filereadable(legacy) ? legacy : ''
+enddef
+
 export def Reload()
-    var nextconfig = Path(get(g:, 'packview_config', DefaultDir() .. '/packview.json'))
+    var nextconfig = ConfigPath()
     var nextroot = Path(get(g:, 'packview_root', DefaultDir() .. '/packview-data'))
-    var nextlock = Path(get(g:, 'packview_lock', nextconfig .. '.lock'))
+    var nextlock = Path(get(g:, 'packview_lock', empty(nextconfig) ? DefaultDir() .. '/packview.lock' : nextconfig .. '.lock'))
     if initialized && (nextroot !=# root || nextlock !=# lockfile)
         throw 'Restart Vim to change the package root or lockfile'
     endif
-    var raw = filereadable(nextconfig) ? ReadJson(nextconfig) : []
+    var raw = get(g:, 'packview_plugins', [])
+    if !empty(nextconfig) && filereadable(nextconfig)
+        raw = ReadJson(nextconfig)
+    endif
     if type(raw) != v:t_list
-        throw 'Expected a JSON array in ' .. nextconfig
+        throw empty(nextconfig) ? 'Expected g:packview_plugins to be a List' : 'Expected a JSON array in ' .. nextconfig
     endif
     var next: dict<dict<any>> = {}
     var names: list<string> = []
@@ -180,6 +210,9 @@ export def Reload()
     specs = next
     order = names
     locks = nextlocks
+    if !initialized
+        vimrc_path = Vimrc()
+    endif
     config = nextconfig
     root = nextroot
     lockfile = nextlock
@@ -201,6 +234,9 @@ export def Reload()
         endif
     endfor
     OnFiletype(&filetype)
+    if panel > 0 && bufloaded(panel)
+        discovered = Discovery.Scan(root, manager)
+    endif
     Refresh()
 enddef
 
@@ -357,9 +393,34 @@ def InstallVersion(name: string, sha: string)
     endtry
 enddef
 
+def LockGuard(): string
+    mkdir(fnamemodify(lockfile, ':h'), 'p')
+    var guard = lockfile .. '.busy'
+    if isdirectory(guard) || mkdir(guard) != 1
+        throw 'Another sync owns ' .. guard
+    endif
+    return guard
+enddef
+
+def WriteLocks(updated: dict<any>)
+    var tmp = lockfile .. '.new-' .. getpid()
+    try
+        var entries: list<string> = []
+        for key in sort(keys(updated))
+            add(entries, '  ' .. json_encode(key) .. ': ' .. json_encode({repo: updated[key].repo, commit: updated[key].commit}))
+        endfor
+        var contents = ['{'] + (empty(entries) ? [] : split(join(entries, ",\n"), "\n")) + ['}']
+        if writefile(contents, tmp, 's') != 0 || rename(tmp, lockfile) != 0
+            throw 'Cannot write lockfile: ' .. lockfile
+        endif
+    finally
+        delete(tmp)
+    endtry
+enddef
+
 export def Sync(mode: string, selected: list<string>)
     Reload()
-    if !filereadable(config)
+    if !empty(config) && !filereadable(config)
         throw 'Create a plugin manifest at ' .. config
     endif
     for name in selected
@@ -368,11 +429,7 @@ export def Sync(mode: string, selected: list<string>)
         endif
     endfor
     mkdir(root, 'p')
-    var guard = lockfile .. '.busy'
-    if isdirectory(guard) || mkdir(guard) != 1
-        throw 'Another sync owns ' .. guard
-    endif
-    var tmp = lockfile .. '.new-' .. getpid()
+    var guard = LockGuard()
     try
         var updated = ReadLocks(lockfile)
         for name in order
@@ -386,7 +443,7 @@ export def Sync(mode: string, selected: list<string>)
             var old = get(updated, name, {})
             var sha = get(old, 'repo', '') ==# spec.repo ? get(old, 'commit', '') : ''
             if mode ==# 'restore' && empty(sha)
-                throw 'Missing matching lock entry for ' .. name
+                throw 'Missing matching lock entry for ' .. name .. '. Run :PackviewInstall to record a local revision.'
             endif
             if mode !=# 'update' && !empty(sha) && !empty(spec.commit) && spec.commit !=# sha
                 throw 'Pin differs from lock: run :PackviewUpdate ' .. name
@@ -410,17 +467,9 @@ export def Sync(mode: string, selected: list<string>)
             updated[name] = {repo: spec.repo, commit: sha}
         endfor
         if mode !=# 'restore'
-            var entries: list<string> = []
-            for key in sort(keys(updated))
-                add(entries, '  ' .. json_encode(key) .. ': ' .. json_encode({repo: updated[key].repo, commit: updated[key].commit}))
-            endfor
-            var contents = ['{'] + (empty(entries) ? [] : split(join(entries, ",\n"), "\n")) + ['}']
-            if writefile(contents, tmp, 's') != 0 || rename(tmp, lockfile) != 0
-                throw 'Cannot write lockfile: ' .. lockfile
-            endif
+            WriteLocks(updated)
         endif
     finally
-        delete(tmp)
         delete(guard, 'd')
     endtry
     Reload()
@@ -452,6 +501,10 @@ def Finished(child: job, code: number)
         echomsg operation
         echohl None
     finally
+        if !empty(snapshot)
+            delete(snapshot)
+            snapshot = ''
+        endif
         delete(result_file)
         delete(progress_file)
         Refresh()
@@ -467,7 +520,7 @@ export def Run(mode: string, names: list<string>, bang: string)
         return
     endif
     Reload()
-    if !filereadable(config)
+    if !empty(config) && !filereadable(config)
         throw 'Create a plugin manifest at ' .. config
     endif
     result_file = tempname()
@@ -475,18 +528,33 @@ export def Run(mode: string, names: list<string>, bang: string)
     var env = {PACKVIEW_CONFIG: config, PACKVIEW_ROOT: root, PACKVIEW_LOCK: lockfile,
         PACKVIEW_MODE: mode, PACKVIEW_NAMES: json_encode(names), PACKVIEW_MANAGER: manager,
         PACKVIEW_PROGRESS: progress_file, PACKVIEW_RESULT: result_file}
-    worker = job_start([v:progpath, '-f', '-Nu', 'NONE', '-U', 'NONE', '-i', 'NONE', '-n', '-es',
-        '-S', manager .. '/autoload/packview_worker.vim'], {env: env, exit_cb: Finished, stoponexit: ''})
-    if job_status(worker) ==# 'fail'
-        throw 'Could not start Packview worker'
-    endif
+    try
+        if empty(config)
+            snapshot = tempname()
+            if writefile([json_encode(get(g:, 'packview_plugins', []))], snapshot) != 0
+                throw 'Cannot save plugin list for worker'
+            endif
+            env.PACKVIEW_CONFIG = snapshot
+        endif
+        worker = job_start([v:progpath, '-f', '-Nu', 'NONE', '-U', 'NONE', '-i', 'NONE', '-n', '-es',
+            '-S', manager .. '/autoload/packview_worker.vim'], {env: env, exit_cb: Finished, stoponexit: ''})
+        if job_status(worker) ==# 'fail'
+            throw 'Could not start Packview worker'
+        endif
+    catch
+        if !empty(snapshot)
+            delete(snapshot)
+            snapshot = ''
+        endif
+        throw 'Starting Packview worker failed: ' .. v:exception
+    endtry
     pending = true
     operation = 'Starting ' .. mode
     poll_timer = timer_start(200, Poll, {repeat: -1})
     Refresh()
 enddef
 
-export def Status(): list<dict<any>>
+def ManagedStatus(): list<dict<any>>
     var rows: list<dict<any>> = []
     for name in order + filter(keys(active), (_, n) => !has_key(specs, n))->sort()
         var loaded = get(active, name, {})
@@ -516,6 +584,10 @@ export def Status(): list<dict<any>>
         add(rows, {name: name, state: state, enabled: enabled, locked: sha, loaded: get(loaded, 'commit', ''), reason: get(failures, name, why), ms: get(loaded, 'ms', 0.0)})
     endfor
     return rows
+enddef
+
+export def Status(): list<dict<any>>
+    return ManagedStatus() + Discovery.Scan(root, manager)
 enddef
 
 const menu = [['Plugins', '1'], ['Install', 'i'], ['Update', 'u'], ['Restore', 'R'], ['Reload', 'r'], ['Profile', 'p'], ['Help', '?']]
@@ -550,25 +622,29 @@ enddef
 
 def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>)
     add(lines, '    ')
-    targets[string(len(lines))] = row.name
+    var id = get(row, 'id', row.name)
+    targets[string(len(lines))] = id
     var icon = row.state ==# 'loaded' ? '● ' : (row.state =~# 'error\|restart' ? '! ' : '○ ')
     Span(lines, marks, icon, row.state =~# 'error\|restart\|missing' ? 'Warn' : 'Teal')
-    Span(lines, marks, row.name, 'Header')
+    Span(lines, marks, (has_key(marked, id) ? '[x] ' : '') .. row.name, 'Header')
     if !empty(row.loaded)
         Span(lines, marks, printf('   %.2f ms', row.ms), 'Accent')
     endif
     if !empty(row.reason)
         Span(lines, marks, '   ' .. row.reason, 'Muted')
     endif
-    if get(expanded, row.name, false)
+    if get(expanded, id, false)
         var spec = get(specs, row.name, {})
         var info = [['Source', get(spec, 'repo', get(get(active, row.name, {}), 'repo', ''))],
             ['State', row.state], ['Loaded', row.loaded], ['Locked', row.locked],
             ['Depends', join(get(spec, 'depends', []), ', ')]]
+        if has_key(row, 'path')
+            info = [['Path', row.path], ['Migrate', empty(config) ? 'Space to select, m to review adoption' : 'Press m to review a manifest entry']]
+        endif
         for field in info
             if !empty(field[1])
                 add(lines, '      ')
-                targets[string(len(lines))] = row.name
+                targets[string(len(lines))] = id
                 Span(lines, marks, printf('%-9s', field[0]), 'Muted')
                 Span(lines, marks, field[1], 'Accent')
             endif
@@ -586,7 +662,7 @@ def Refresh()
         var width = getwininfo(win)[0].width
         var oldline = getcurpos(win)[1]
         var selected = get(targets, string(oldline), '')
-        var rows = Status()
+        var rows = ManagedStatus() + discovered
         var loaded = filter(copy(rows), (_, row) => !empty(row.loaded))
         var lines = ['  ']
         var marks: list<dict<any>> = []
@@ -607,7 +683,7 @@ def Refresh()
         add(lines, '')
         add(lines, '  ')
         Span(lines, marks, printf('%d plugin%s', len(rows), len(rows) == 1 ? '' : 's'), 'Header')
-        Span(lines, marks, $'   {len(loaded)} loaded', 'Muted')
+        Span(lines, marks, $'   {len(loaded)} loaded by Packview', 'Muted')
         if !empty(operation)
             add(lines, '  ')
             Span(lines, marks, operation, operation =~? 'error' ? 'Warn' : 'Teal')
@@ -617,15 +693,16 @@ def Refresh()
             add(lines, '  ')
             Span(lines, marks, 'Keyboard', 'Header')
             for item in [['j / k', 'Select next / previous plugin'], ['Enter', 'Expand plugin or activate toolbar button'],
-                    ['L / U', 'Load / update selected plugin'], ['i / u / R', 'Install / update all / restore locked revisions'],
-                    ['r / e', 'Reload / edit manifest'], ['1 / p / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
+                    [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / U', 'Load / update selected plugin'], ['i / u / R', 'Install / update all / restore locked revisions'],
+                    ['r / e', 'Reload / edit configuration'], ['1 / p / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
                 add(lines, '    ')
                 Span(lines, marks, printf('%-12s', item[0]), 'Accent')
                 Span(lines, marks, item[1], 'Header')
             endfor
         else
             var sections: list<list<string>> = [['Load errors', 'load error; restart'], ['Restart required', 'restart required'],
-                ['Missing', 'missing'], ['Loaded', 'loaded'], ['Waiting', 'waiting'], ['Disabled', 'disabled']]
+                ['Missing', 'missing'], ['Loaded', 'loaded'], ['Waiting', 'waiting'], ['Disabled', 'disabled'],
+                [empty(config) ? 'Discovered · Space to select, m to adopt' : 'Discovered · m to migrate', 'discovered']]
             if view ==# 'Profile'
                 sections = [['Load time · slowest first', 'profile']]
                 sort(loaded, (a, b) => a.ms == b.ms ? 0 : (a.ms > b.ms ? -1 : 1))
@@ -651,7 +728,7 @@ def Refresh()
             endfor
             if empty(rows) || (view ==# 'Profile' && empty(loaded))
                 add(lines, '')
-                add(lines, empty(rows) ? '  No plugins declared. Press e to edit the manifest.' : '  No plugins loaded yet.')
+                add(lines, empty(rows) ? '  No plugins declared. Press e to edit your configuration.' : '  No Packview load timings yet.')
             endif
         endif
         setbufvar(panel, '&modifiable', 1)
@@ -687,6 +764,7 @@ export def Dashboard()
     if !initialized
         Reload()
     endif
+    discovered = Discovery.Scan(root, manager)
     var wins = panel > 0 ? win_findbuf(panel) : []
     if !empty(wins)
         win_gotoid(wins[0])
@@ -696,6 +774,7 @@ export def Dashboard()
         view = 'Plugins'
         targets = {}
         expanded = {}
+        marked = {}
         setlocal buftype=nofile bufhidden=wipe nobuflisted noswapfile wrap linebreak breakindent
         setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nolist nospell
         # Terminal scrolling clears newly exposed cells with the Normal background.
@@ -710,6 +789,8 @@ export def Dashboard()
         nnoremap <silent><buffer> <LeftMouse> <LeftMouse><Cmd>call packview#Activate()<CR>
         nnoremap <silent><buffer> j <Cmd>call packview#Move(1)<CR>
         nnoremap <silent><buffer> k <Cmd>call packview#Move(-1)<CR>
+        nnoremap <silent><buffer> <Space> <Cmd>call packview#Row('mark')<CR>
+        nnoremap <silent><buffer> m <Cmd>call packview#Row('migrate')<CR>
         nnoremap <silent><buffer> L <Cmd>call packview#Row('load')<CR>
         nnoremap <silent><buffer> U <Cmd>call packview#Row('update')<CR>
         nnoremap <silent><buffer> e <Cmd>call packview#Edit()<CR>
@@ -739,7 +820,7 @@ export def Close()
 enddef
 
 export def Edit()
-    execute 'edit ' .. fnameescape(config)
+    execute 'edit ' .. fnameescape(empty(config) ? vimrc_path : config)
 enddef
 
 export def Page(name: string)
@@ -785,6 +866,33 @@ export def Row(action: string)
     if empty(name)
         return
     endif
+    if action ==# 'migrate' && empty(config) && !empty(marked)
+        ReviewAdoption(filter(copy(discovered), (_, row) => has_key(marked, row.id)))
+        return
+    endif
+    if action ==# 'mark' || action ==# 'migrate' || (action !=# 'details' && stridx(name, '/') >= 0)
+        for row in discovered
+            if row.id ==# name
+                if action ==# 'mark' && empty(config)
+                    if has_key(marked, name)
+                        remove(marked, name)
+                    else
+                        marked[name] = true
+                    endif
+                    Refresh()
+                elseif action ==# 'migrate' && empty(config)
+                    ReviewAdoption([row])
+                elseif action ==# 'migrate'
+                    Migrate(row)
+                else
+                    echo 'Use m to migrate this plugin to Packview first'
+                endif
+                return
+            endif
+        endfor
+        echo 'Select a discovered plugin to migrate'
+        return
+    endif
     if action ==# 'load'
         Load(name, 'dashboard')
     elseif action ==# 'update'
@@ -793,4 +901,152 @@ export def Row(action: string)
         expanded[name] = !get(expanded, name, false)
     endif
     Refresh()
+enddef
+
+def ImportEntry(row: dict<any>): dict<any>
+    var entry = Discovery.Declaration(row, Git)
+    var repo = Repo(entry.repo)
+    if row.name !~# '^[A-Za-z0-9][A-Za-z0-9_.-]*$'
+        throw 'Choose a valid installation name and add this plugin manually'
+    endif
+    if row.name ==# fnamemodify(repo, ':t')->substitute('\.git$', '', '')
+        remove(entry, 'name')
+    endif
+    return entry
+enddef
+
+def Migrate(row: dict<any>)
+    var entry = ImportEntry(row)
+    var repo = Repo(entry.repo)
+    # Edit the user's real buffer so pending edits and ordinary :write checks apply.
+    var manifest = bufadd(config)
+    bufload(manifest)
+    var contents = join(getbufline(manifest, 1, '$'), "\n")
+    var entries = contents =~# '^\_s*$' ? [] : json_decode(contents)
+    if type(entries) != v:t_list
+        throw 'Expected a JSON array in ' .. config
+    endif
+    for item in entries
+        var existing = Repo(item.repo)
+        var name = get(item, 'name', fnamemodify(existing, ':t')->substitute('\.git$', '', ''))
+        if name ==? row.name || substitute(existing, '\.git$', '', '') ==# substitute(repo, '\.git$', '', '')
+            throw 'Manifest already contains ' .. name
+        endif
+    endfor
+    var prefix = empty(entries) ? '[' : substitute(contents, '\_s*]\_s*$', '', '') .. ','
+    var lines = split(prefix, "\n", true) + ['  ' .. json_encode(entry), ']']
+    execute 'sbuffer ' .. manifest
+    setline(1, lines)
+    if line('$') > len(lines)
+        deletebufline(bufnr(), len(lines) + 1, '$')
+    endif
+    cursor(line('$') - 1, 1)
+    echo 'Review and :write, retire the old declaration or package, restart Vim, then :PackviewInstall'
+enddef
+
+def DeclarationLiteral(entry: dict<any>): string
+    var fields: list<string> = []
+    for key in ['repo'] + sort(filter(keys(entry), (_, field) => field !=# 'repo'))
+        var value = entry[key]
+        var literal = type(value) == v:t_bool ? (value ? 'v:true' : 'v:false') : string(value)
+        add(fields, string(key) .. ': ' .. literal)
+    endfor
+    return '{' .. join(fields, ', ') .. '}'
+enddef
+
+def ReviewAdoption(rows: list<dict<any>>)
+    if empty(rows)
+        throw 'Select a discovered plugin first'
+    endif
+    var entries: list<dict<any>> = []
+    var revisions: dict<any> = {}
+    var names = mapnew(keys(specs), (_, name) => tolower(name))
+    var repos = mapnew(values(specs), (_, spec) => substitute(spec.repo, '\.git$', '', ''))
+    var summary: list<string> = []
+    for row in rows
+        var entry = ImportEntry(row)
+        var repo = Repo(entry.repo)
+        var identity = substitute(repo, '\.git$', '', '')
+        if index(names, tolower(row.name)) >= 0 || index(repos, identity) >= 0
+            throw 'Duplicate declaration in selection or current configuration: ' .. row.name
+        endif
+        add(names, tolower(row.name))
+        add(repos, identity)
+        var sha: string
+        if !empty(getftype(row.path .. '/.git'))
+            var changes = split(Git(['-C', row.path, 'status', '--porcelain', '--untracked-files=all']), "\n")
+            # :helptags commonly leaves a generated index in a clean package.
+            if !empty(filter(changes, (_, change) => change !=# '?? doc/tags'))
+                throw 'Review uncommitted files before capturing ' .. row.name
+            endif
+            sha = Git(['-C', row.path, 'rev-parse', '--verify', 'HEAD^{commit}'])
+        else
+            sha = input('Full commit SHA for ' .. row.name .. ' (or cancel): ')
+        endif
+        if !Revision(sha)
+            throw 'Adoption needs the exact installed commit for ' .. row.name
+        endif
+        if has_key(entry, 'commit') && entry.commit !=? sha
+            throw 'Declared pin differs from installed revision for ' .. row.name
+        endif
+        revisions[row.name] = {repo: repo, commit: tolower(sha)}
+        add(entries, entry)
+        add(summary, row.name .. '  ' .. sha)
+    endfor
+    var target = vimrc_path
+    var manifest = bufadd(target)
+    bufload(manifest)
+    var current = getbufline(manifest, 1, '$')
+    var vim9 = match(current, '^\s*vim9script\>') >= 0
+    var extending = exists('g:packview_plugins') || match(current, 'g:packview_plugins') >= 0
+    var assignment = (vim9 ? '' : 'let ') .. 'g:packview_plugins = '
+    assignment ..= extending ? "get(g:, 'packview_plugins', []) + [" : "["
+    var continuation = vim9 ? '    ' : '      \ '
+    var block = [assignment] + mapnew(entries, (_, entry) => continuation .. DeclarationLiteral(entry) .. ',')
+    add(block, (vim9 ? '' : '      \ ') .. ']')
+    new
+    setlocal buftype=nofile bufhidden=wipe noswapfile nobuflisted
+    b:packview_adoption = {target: target, block: block, revisions: revisions, lockfile: lockfile}
+    setline(1, ['Review plugin adoption', '', target] + block + ['', lockfile] + summary
+        + ['', 'a: record these revisions and add the block to your vimrc buffer', 'q: cancel'])
+    setlocal nomodifiable nomodified
+    nnoremap <silent><buffer> a <Cmd>call packview#AcceptAdoption()<CR>
+    nnoremap <silent><buffer> q <Cmd>close<CR>
+enddef
+
+export def AcceptAdoption()
+    var draft = get(b:, 'packview_adoption', {})
+    if empty(draft) || !empty(config) || lockfile !=# draft.lockfile
+        throw 'Open an adoption review for the current configuration first'
+    endif
+    var manifest = bufadd(draft.target)
+    bufload(manifest)
+    var text = getbufline(manifest, 1, '$')
+    for line in draft.block[1 : -2]
+        if index(text, line) >= 0
+            throw 'This declaration is already in the vimrc buffer: ' .. line
+        endif
+    endfor
+    if !getbufvar(manifest, '&modifiable') || getbufvar(manifest, '&readonly')
+        throw 'The vimrc is read-only: ' .. draft.target
+    endif
+    var guard = LockGuard()
+    try
+        var updated = ReadLocks(lockfile)
+        for [name, rev] in items(draft.revisions)
+            if has_key(updated, name) && updated[name] !=# rev
+                throw 'Existing lock differs for ' .. name .. '. Review ' .. lockfile
+            endif
+            updated[name] = rev
+        endfor
+        WriteLocks(updated)
+    finally
+        delete(guard, 'd')
+    endtry
+    var block = draft.block
+    execute 'buffer ' .. manifest
+    append(line('$'), [''] + block)
+    cursor(line('$') - len(block) + 1, 1)
+    marked = {}
+    echo 'Revisions recorded. Save your vimrc, retire the old loaders, restart Vim, then :PackviewInstall'
 enddef

@@ -27,13 +27,15 @@ def version(repo, script):
     return git(repo, "rev-parse", "HEAD")
 
 
-def run(work, script, root='installed packages'):
+def run(work, script, root='installed packages', vimrc=None):
     check = work / "check.vim"
     error = work / "error.txt"
     error.unlink(missing_ok=True)
     check.write_text("""set nocompatible nomore
 execute 'set runtimepath^=' . fnameescape($PV_PROJECT)
-let g:packview_config = $PV_WORK . '/manifest.json'
+if empty($PV_VIMRC)
+    let g:packview_config = $PV_WORK . '/manifest.json'
+endif
 let g:packview_root = $PV_WORK . '/' . $PV_ROOT
 try
 runtime plugin/packview.vim
@@ -45,12 +47,202 @@ catch
 endtry
 qa!
 """, encoding="utf-8")
-    proc = subprocess.run([VIM, "-Nu", "NONE", "-U", "NONE", "-i", "NONE",
+    proc = subprocess.run([VIM, "-Nu", str(vimrc or "NONE"), "-U", "NONE", "-i", "NONE",
                            "-n", "-es", "-S", str(check)], timeout=90,
                           env=dict(os.environ, PV_WORK=work.as_posix(),
-                                   PV_ROOT=root, PV_PROJECT=PROJECT.as_posix()))
+                                   PV_ROOT=root, PV_PROJECT=PROJECT.as_posix(), PV_VIMRC=str(vimrc or ""),
+                                   HOME=str(work), USERPROFILE=str(work)))
     if proc.returncode or error.exists():
         raise RuntimeError(error.read_text() if error.exists() else proc.returncode)
+
+
+def discovery(work):
+    work.mkdir()
+    packages = work / "pack" / "vendor"
+    (packages / "start" / "shared").mkdir(parents=True)
+    optional = packages / "opt" / "shared"
+    optional.mkdir(parents=True)
+    git(optional, "init", "-qb", "main")
+    version(optional, "command! TreeToggle let g:tree_toggled = 1")
+    git(optional, "remote", "add", "origin", "https://github.com/fixture/shared.git")
+    run(work, """let &packpath = $PV_WORK . ',' . $PV_WORK
+let g:plugs = {'tree': {'uri': 'https://git::@github.com/fixture/tree.git',
+    \\ 'dir': $PV_WORK . '/plugged/tree', 'on': 'TreeToggle', 'for': ['tree']},
+    \\ 'built': {'uri': 'https://example.org/built.git', 'dir': $PV_WORK . '/plugged/built', 'do': 'make'}}
+let g:vundle#bundles = [{'name': 'sample', 'uri': 'https://github.com/fixture/sample.git',
+    \\ 'rtpath': $PV_WORK . '/bundle/sample'}]
+Packview
+call assert_equal(5, len(packview#Status()))
+call assert_equal(0, filereadable(g:packview_config))
+call assert_match('native start', join(getline(1, '$')))
+call assert_match('native opt', join(getline(1, '$')))
+call search('shared .*native opt')
+call packview#Row('details')
+call assert_match('Path', getline(line('.') + 1))
+call packview#Row('migrate')
+call assert_equal([{'repo': 'https://github.com/fixture/shared.git', 'lazy': v:true}], json_decode(join(getline(1,'$'))))
+call assert_equal(0, filereadable(g:packview_config))
+bwipeout!
+call cursor(1, 1)
+call search('tree .*vim-plug')
+call packview#Row('migrate')
+call assert_equal([{'repo': 'https://github.com/fixture/tree.git', 'commands': ['TreeToggle'],
+    \\ 'filetypes': ['tree'], 'lazy': v:true}], json_decode(join(getline(1,'$'))))
+write
+close
+call cursor(1, 1)
+call search('sample .*Vundle')
+normal m
+call assert_equal('https://github.com/fixture/sample.git', json_decode(join(getline(1,'$')))[1].repo)
+write
+close
+call cursor(1, 1)
+call search('sample .*Vundle')
+try
+    call packview#Row('migrate')
+    call assert_report('Expected duplicate migration to fail')
+catch /already contains/
+endtry
+call assert_equal('[Packview]', bufname())
+call cursor(1, 1)
+call search('built .*vim-plug')
+try
+    call packview#Row('migrate')
+    call assert_report('Expected build hook to need manual migration')
+catch /do option/
+endtry
+call assert_equal(0, exists(':TreeToggle'))
+unlet g:plugs g:vundle#bundles
+PackviewReload
+call assert_equal(2, exists(':TreeToggle'))
+call assert_equal(4, len(packview#Status()))""")
+    sample = work / "sample"
+    sample.mkdir()
+    git(sample, "init", "-qb", "main")
+    version(sample, "let g:sample_runs = get(g:, 'sample_runs', 0) + 1")
+    for repo, name in [(optional, "tree"), (sample, "sample")]:
+        git(repo, "bundle", "create", str(work / f"{name}.bundle"), "--all")
+    run(work, """let $GIT_CONFIG_COUNT = '2'
+let $GIT_CONFIG_KEY_0 = 'url.' . $PV_WORK . '/tree.bundle.insteadOf'
+let $GIT_CONFIG_VALUE_0 = 'https://github.com/fixture/tree.git'
+let $GIT_CONFIG_KEY_1 = 'url.' . $PV_WORK . '/sample.bundle.insteadOf'
+let $GIT_CONFIG_VALUE_1 = 'https://github.com/fixture/sample.git'
+PackviewInstall!
+call assert_equal('waiting', packview#Status()[0].state)
+call assert_equal('loaded', packview#Status()[1].state)
+call assert_equal(1, g:sample_runs)
+TreeToggle
+call assert_equal('command TreeToggle', packview#Status()[0].reason)
+call assert_equal(1, g:tree_toggled)
+call assert_equal([], filter(packview#Status(), 'v:val.name =~# "^pv_"'))""")
+    print("Passed native discovery, reviewed migrations from vim-plug and Vundle, and installation.")
+
+
+def vimrc_adoption(work):
+    work.mkdir()
+    vimdir = work / ("vimfiles" if os.name == "nt" else ".vim")
+    lock = vimdir / "packview.lock"
+    vimrc = work / "vimrc"
+    vimrc.write_text("set nocompatible\n", encoding="utf-8")
+    shas = {}
+    branch_tips = {}
+    for name, kind in [("tree", "start"), ("helper", "opt")]:
+        repo = work / "native" / "pack" / "local" / kind / name
+        repo.mkdir(parents=True)
+        git(repo, "init", "-qb", "main")
+        shas[name] = version(repo, f"let g:{name}_version = 1")
+        git(repo, "remote", "add", "origin", f"https://example.org/{name}.git")
+        branch_tips[name] = version(repo, f"let g:{name}_version = 2")
+        git(repo, "bundle", "create", str(work / f"{name}.bundle"), "--all")
+        git(repo, "checkout", "-q", "--detach", shas[name])
+    run(work, """let &packpath = $PV_WORK . '/native'
+Packview
+call search('tree .*native start')
+call packview#Row('mark')
+call search('helper .*native opt')
+call packview#Row('mark')
+normal m
+call assert_match('Review plugin adoption', getline(1))
+normal q
+call assert_false(filereadable(expand(has('win32') ? '~/vimfiles/packview.lock' : '~/.vim/packview.lock')))
+normal m
+normal a
+call assert_equal(fnamemodify($PV_VIMRC, ':p'), expand('%:p'))
+call assert_equal(1, &modified)
+write""", vimrc=vimrc)
+    captured = json.loads(lock.read_text())
+    assert {k: v['commit'] for k, v in captured.items()} == shas
+    assert not any(sha in vimrc.read_text() for sha in shas.values())
+
+    vim9rc = work / "vim9rc"
+    vim9rc.write_text("vim9script\ng:packview_config = '/missing/legacy.json'\n"
+                      "g:packview_plugins = [{repo: 'fixture/already-declared'}]\n")
+    run(work, """let &packpath = $PV_WORK . '/native'
+Packview
+call search('helper .*native opt')
+normal m
+normal a
+write
+execute 'source ' .. fnameescape($PV_VIMRC)
+PackviewReload
+call assert_equal(2, len(g:packview_plugins))
+call assert_equal('fixture/already-declared', g:packview_plugins[0].repo)
+call assert_equal(v:true, g:packview_plugins[1].lazy)
+let g:packview_plugins = 'invalid'
+try
+    PackviewReload
+    call assert_report('Expected invalid vimrc list to fail')
+catch /Expected g:packview_plugins/
+endtry
+call assert_equal('already-declared', packview#Status()[0].name)""", vimrc=vim9rc)
+
+    other = work / "other machine"
+    other.mkdir()
+    shutil.copy(vimrc, other / "vimrc")
+    other_lock = other / vimdir.name / lock.name
+    assert not other_lock.exists()
+    # Both machines can reach the same fixture remotes independently.
+    remotes = """let $GIT_CONFIG_COUNT = '2'
+let $GIT_CONFIG_KEY_0 = 'url.' . $PV_WORK . '/../tree.bundle.insteadOf'
+let $GIT_CONFIG_VALUE_0 = 'https://example.org/tree.git'
+let $GIT_CONFIG_KEY_1 = 'url.' . $PV_WORK . '/../helper.bundle.insteadOf'
+let $GIT_CONFIG_VALUE_1 = 'https://example.org/helper.git'
+"""
+    run(other, remotes + """PackviewInstall
+let start = reltime()
+while !exists('g:tree_version') && reltimefloat(reltime(start)) < 20
+    sleep 20m
+endwhile
+if !exists('g:tree_version')
+    Packview
+    throw join(getline(1, '$')) .. execute('messages')
+endif
+call assert_equal(2, g:tree_version)
+call assert_false(exists('g:helper_version'))
+PackviewLoad helper
+call assert_equal(2, g:helper_version)""", vimrc=other / "vimrc")
+    installed = json.loads(other_lock.read_text())
+    assert {name: entry["commit"] for name, entry in installed.items()} == branch_tips
+
+    tree = work / "native" / "pack" / "local" / "start" / "tree"
+    git(tree, "checkout", "-q", "main")
+    latest = version(tree, "let g:tree_version = 3")
+    git(tree, "bundle", "create", str(work / "tree.bundle"), "--all")
+    run(other, remotes + """PackviewInstall!
+call assert_equal(2, g:tree_version)
+let tree = filter(packview#Status(), 'v:val.name ==# "tree"')[0]
+call assert_equal(tree.loaded, tree.locked)
+PackviewUpdate! tree
+call assert_equal('restart required', filter(packview#Status(), 'v:val.name ==# "tree"')[0].state)
+let g:packview_plugins = []
+PackviewReload
+call assert_equal('restart required', packview#Status()[0].state)""", vimrc=other / "vimrc")
+    updated = json.loads(other_lock.read_text())
+    assert updated["tree"]["commit"] == latest
+    assert updated["helper"] == installed["helper"]
+    assert json.loads(lock.read_text()) == captured
+    assert (other / "vimrc").read_bytes() == vimrc.read_bytes()
+    print("Passed vimrc-only setup on a second machine, local revision reuse, and independent updates.")
 
 
 def main(work):
@@ -256,6 +448,8 @@ if __name__ == "__main__":
     directory = Path(tempfile.gettempdir()) / ("packview-" + uuid.uuid4().hex)
     directory.mkdir()
     try:
+        vimrc_adoption(directory / "vimrc adoption")
+        discovery(directory / "discovery")
         main(directory)
         if len(sys.argv) > 2:
             real_plugins(directory, Path(sys.argv[2]))
