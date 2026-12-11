@@ -3,3 +3,6 @@ __pycache__/
 *.swp
 *.swo
 /test/tmp*/
+/copilot-chat/
+/doc/tags
+/dist/

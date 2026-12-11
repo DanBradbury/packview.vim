@@ -2,7 +2,38 @@
 
 A plugin manager for mainline Vim, written in Vim9 script. Declare plugins in JSON, commit their exact Git revisions in a lockfile, and use `:Packview` to inspect what actually loaded in this Vim process. The interface takes inspiration from [vim-plug](https://github.com/junegunn/vim-plug) and [lazy.nvim](https://github.com/folke/lazy.nvim).
 
-## Try it on Windows
+## Install
+
+Packview uses Vim's native startup packages. It requires Vim9 script, jobs, timers, text properties, JSON support and Git on PATH. Tested on Windows Vim 9.2.1470.
+
+Clone the repository into your package directory. The commands below use the planned GitHub repository name and will work once it is published.
+
+**Windows (PowerShell)**
+
+```powershell
+git clone https://github.com/DanBradbury/packview.vim.git "$HOME/vimfiles/pack/local/start/packview.vim"
+```
+
+**Linux or macOS**
+
+```sh
+git clone https://github.com/DanBradbury/packview.vim.git ~/.vim/pack/local/start/packview.vim
+```
+
+If installing from the release zip, extract its `packview.vim` folder into the same `pack/local/start` directory. The file `plugin/packview.vim` should sit directly inside `packview.vim`.
+
+Start Vim or gVim normally and run `:Packview`. Press **e** to edit your manifest. For a fresh setup, save this example and run `:PackviewInstall`.
+
+```json
+[
+  {"repo": "tpope/vim-fugitive"},
+  {"repo": "preservim/nerdtree", "commands": ["NERDTreeToggle"]}
+]
+```
+
+Fugitive loads when installation finishes. NERDTree waits for `:NERDTreeToggle`. Reopen `:Packview` to inspect their state. Commit the manifest and its adjacent `.lock` file together to reproduce the setup with `:PackviewRestore`. Use a single manager for each plugin.
+
+## Try the example on Windows
 
 From the repository root, launch the [example vimrc](example/vimrc) in PowerShell:
 
@@ -11,8 +42,6 @@ From the repository root, launch the [example vimrc](example/vimrc) in PowerShel
 ```
 
 The dashboard opens in a separate Vim session. Its [example manifest](example/plugins.json) declares NERDTree, Fugitive, Vader and a disabled Goyo. Press **i** to install. Run `:NERDTreeToggle` and reopen `:Packview` to see its trigger and load time. The demo uses `~/packview-demo-data` and `~/packview-demo.lock.json`. Edit the example manifest to experiment with enabling and disabling plugins.
-
-For regular use, place the manager in a native startup package directory such as `~/vimfiles/pack/local/start/packview` on Windows or `~/.vim/pack/local/start/packview` on Unix. Alternatively keep this checkout on your runtimepath. Vim must load plugins at startup. Use a single manager for each plugin. Requires Vim with Vim9 script, jobs, timers and JSON, plus Git on PATH. Tested on Windows Vim 9.2.1470.
 
 ## Commands
 

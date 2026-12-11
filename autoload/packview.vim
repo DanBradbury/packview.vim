@@ -522,16 +522,14 @@ const menu = [['Plugins', '1'], ['Install', 'i'], ['Update', 'u'], ['Restore', '
 
 def Palette()
     var basic = (has('win32') && !has('gui_running') && !&termguicolors) || str2nr(&t_Co) < 256
-    execute 'highlight default PackviewSurface guifg=#cad3ed guibg=#202334 ' .. (basic ? 'ctermfg=White ctermbg=Black' : 'ctermfg=252 ctermbg=235')
     execute 'highlight default PackviewBrand guifg=#171925 guibg=#ffa77d gui=bold ' .. (basic ? 'ctermfg=Black ctermbg=Yellow' : 'ctermfg=16 ctermbg=215') .. ' cterm=bold'
     execute 'highlight default PackviewChip guifg=#d4d9ef guibg=#35394f ' .. (basic ? 'ctermfg=White ctermbg=DarkBlue' : 'ctermfg=253 ctermbg=238')
     execute 'highlight default PackviewActive guifg=#18222a guibg=#8bd5ca gui=bold ' .. (basic ? 'ctermfg=Black ctermbg=Cyan' : 'ctermfg=16 ctermbg=116') .. ' cterm=bold'
-    execute 'highlight default PackviewFocus guibg=#30364d ' .. (basic ? 'ctermbg=DarkBlue' : 'ctermbg=238')
-    execute 'highlight default PackviewHeader guifg=#cad3f5 gui=bold ' .. (basic ? 'ctermfg=White' : 'ctermfg=253') .. ' cterm=bold'
-    execute 'highlight default PackviewTeal guifg=#8bd5ca ' .. (basic ? 'ctermfg=Cyan' : 'ctermfg=116')
-    execute 'highlight default PackviewAccent guifg=#91cfff ' .. (basic ? 'ctermfg=LightBlue' : 'ctermfg=117')
-    execute 'highlight default PackviewMuted guifg=#a3aac7 ' .. (basic ? 'ctermfg=Gray' : 'ctermfg=146')
-    execute 'highlight default PackviewWarn guifg=#ffaf87 ' .. (basic ? 'ctermfg=Yellow' : 'ctermfg=215')
+    highlight default PackviewHeader gui=bold cterm=bold
+    highlight default link PackviewTeal Type
+    highlight default link PackviewAccent Function
+    highlight default link PackviewMuted Comment
+    highlight default link PackviewWarn WarningMsg
     for tone in ['Brand', 'Chip', 'Active', 'Header', 'Teal', 'Accent', 'Muted', 'Warn']
         var name = 'Packview' .. tone
         if empty(prop_type_get(name, {bufnr: panel}))
@@ -700,7 +698,8 @@ export def Dashboard()
         expanded = {}
         setlocal buftype=nofile bufhidden=wipe nobuflisted noswapfile wrap linebreak breakindent
         setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nolist nospell
-        setlocal nocursorcolumn nocursorline colorcolumn= wincolor=PackviewSurface
+        # Terminal scrolling clears newly exposed cells with the Normal background.
+        setlocal nocursorcolumn nocursorline colorcolumn= wincolor=
         &l:statusline = '  Packview  %=%<Enter details   ·   ? help   ·   q close  '
         &l:fillchars = 'eob: '
         file [Packview]
@@ -723,21 +722,12 @@ export def Dashboard()
         nnoremap <silent><buffer> ? <Cmd>call packview#Page('Help')<CR>
         augroup packview_dashboard
             autocmd!
-            autocmd CursorMoved <buffer> call packview#Focus()
+            # Repaint the dashboard after Vim shifts previously drawn screen rows.
+            execute 'autocmd WinScrolled ' .. win_getid() .. ' redraw!'
             autocmd VimResized,ColorScheme * call packview#Redraw()
         augroup END
     endif
     Refresh()
-enddef
-
-export def Focus()
-    if exists('w:packview_focus')
-        matchdelete(w:packview_focus)
-        unlet w:packview_focus
-    endif
-    if has_key(targets, string(line('.')))
-        w:packview_focus = matchaddpos('PackviewFocus', [line('.')], -5)
-    endif
 enddef
 
 export def Close()
