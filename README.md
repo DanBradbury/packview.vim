@@ -1,12 +1,21 @@
-# Packview
+<div align="center">
+  <img alt="Packview logo" width="120" src="assets/logo.svg" />
+  <h1>packview.vim</h1>
+</div>
 
-A plugin manager for mainline Vim, written in Vim9 script. Declare plugins in your vimrc and use `:Packview` to inspect what actually loaded in this Vim process. The interface takes inspiration from [vim-plug](https://github.com/junegunn/vim-plug) and [lazy.nvim](https://github.com/folke/lazy.nvim).
+<p align="center">
+  <a href="https://www.vim.org" target="_blank"><img src="https://img.shields.io/badge/Vim-9.2%2B-019733?style=flat-square&logo=vim&logoColor=ffffff" alt="Requires Vim 9.2 or later" /></a>
+</p>
+
+**Packview** is a plugin manager for mainline Vim, written in Vim9 script. Declare plugins in your vimrc and use `:Packview` to inspect what actually loaded in this Vim process. The interface takes inspiration from [vim-plug](https://github.com/junegunn/vim-plug) and [lazy.nvim](https://github.com/folke/lazy.nvim).
+
+![The Packview dashboard listing loaded plugins with their load times](assets/screenshot.png)
 
 ## Install
 
 Packview uses Vim's native startup packages. It requires Vim9 script, jobs, timers, text properties, JSON support and Git on PATH. Tested on Windows Vim 9.2.1470.
 
-Clone the repository into your package directory. The commands below use the planned GitHub repository name and will work once it is published.
+Clone the repository into your package directory.
 
 **Windows (PowerShell)**
 
@@ -19,8 +28,6 @@ git clone https://github.com/DanBradbury/packview.vim.git "$HOME/vimfiles/pack/l
 ```sh
 git clone https://github.com/DanBradbury/packview.vim.git ~/.vim/pack/local/start/packview.vim
 ```
-
-If installing from the release zip, extract its `packview.vim` folder into the same `pack/local/start` directory. The file `plugin/packview.vim` should sit directly inside `packview.vim`.
 
 Add your plugins to your vimrc. Restart Vim and run `:PackviewInstall`.
 
@@ -143,3 +150,7 @@ python test/integration.py 'C:/Program Files/Vim/vim.exe'
 The integration suite builds disposable Git repositories, runs isolated Vim processes, and tests installation, update, pinned restore, a background install, reload, filetype and command triggers, dependency order, the dashboard, failed updates and modified checkouts. It exercises the GitHub shorthand and remote resolution path offline using Git URL rewriting.
 
 To also exercise real NERDTree and Fugitive installations, pass a directory containing their `nerdtree` and `vim-fugitive` checkouts as the second argument. The test copies their source files into disposable repositories.
+
+## Credits
+
+The logo includes the [Vim logo](https://commons.wikimedia.org/wiki/File:Vimlogo.svg), reworked in SVG by Wikimedia Commons user D0ktorz and licensed under the [GNU GPL](https://www.gnu.org/licenses/gpl.html). The Packview logo that combines it with the box is available under the same license.
