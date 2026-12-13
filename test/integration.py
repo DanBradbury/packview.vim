@@ -151,6 +151,51 @@ call assert_equal([], filter(packview#Status(), 'v:val.name =~# "^pv_"'))""")
     print("Passed native discovery, reviewed migrations from vim-plug and Vundle, and installation.")
 
 
+def cleanup(work):
+    work.mkdir()
+    repo = work / "source"
+    repo.mkdir()
+    git(repo, "init", "-qb", "main")
+    version(repo, '" fixture')
+    entries = [dict(name=name, repo=repo.as_posix(), lazy=True)
+               for name in ("nginx.vim", "iptables", "third", "keep")]
+    rc = work / "vimrc"
+    rc.write_text("let g:packview_plugins = " + json.dumps(entries).replace("true", "v:true"))
+    run(work, "PackviewInstall!", vimrc=rc)
+    version(repo, '" second revision')
+    run(work, "PackviewUpdate! nginx.vim", vimrc=rc)
+    rc.write_text("let g:packview_plugins = " + json.dumps(entries[3:]).replace("true", "v:true"))
+    run(work, r"""Packview
+let leftovers = filter(packview#Status(), 'v:val.state ==# "orphan"')
+call assert_equal(['iptables', 'nginx.vim', 'third'], map(copy(leftovers), 'v:val.name'))
+call assert_equal(1, search('Discovered .*x to uninstall') > 0)
+call assert_equal(1, search('nginx.vim .*no longer declared') > 0)
+call feedkeys("n\<CR>", 't')
+call packview#Row('clean')
+call assert_true(isdirectory(leftovers[1].path))
+call feedkeys("yes\<CR>", 't')
+call packview#Row('clean')
+call assert_false(isdirectory(leftovers[1].path))
+call assert_true(isdirectory(leftovers[0].path))
+call assert_equal(['iptables', 'third'], map(filter(packview#Status(), 'v:val.state ==# "orphan"'), 'v:val.name'))
+call assert_equal(0, search('nginx.vim .*no longer declared', 'nw'))
+call assert_true(search('Clean (C)') > 0)
+call feedkeys("\<CR>", 't')
+call packview#Activate()
+call assert_true(isdirectory(leftovers[0].path))
+call assert_true(isdirectory(leftovers[2].path))
+call feedkeys("Cy\<CR>", 'xt')
+call assert_false(isdirectory(leftovers[0].path))
+call assert_false(isdirectory(leftovers[2].path))
+call assert_equal('waiting', packview#Status()[0].state)
+normal C
+call assert_match('No undeclared Packview installs', join(getline(1, '$')))
+call writefile(['done'], $PV_WORK . '/verified')""", vimrc=rc)
+    assert (work / "verified").is_file()
+    assert (repo / ".git").is_dir()
+    print("Passed discovery and confirmed cleanup of undeclared Packview installations.")
+
+
 def vimrc_adoption(work):
     work.mkdir()
     vimdir = work / ("vimfiles" if os.name == "nt" else ".vim")
@@ -563,6 +608,7 @@ if __name__ == "__main__":
     try:
         vimrc_adoption(directory / "vimrc adoption")
         discovery(directory / "discovery")
+        cleanup(directory / "cleanup")
         dev_mode(directory / "dev mode")
         main(directory)
         if len(sys.argv) > 2:

@@ -13,7 +13,7 @@
 
 ## Install
 
-Packview uses Vim's native startup packages. It requires Vim9 script, jobs, timers, text properties, JSON support and Git on PATH. Tested on Windows Vim 9.2.1470.
+Packview uses Vim's native startup packages. It requires Vim9+
 
 Clone the repository into your package directory.
 
@@ -132,6 +132,8 @@ Existing JSON configurations still work. When `g:packview_plugins` is unset, Pac
 Set `g:packview_root` to override the package data directory. The default is `packview-data` inside `~/vimfiles` on Windows or `~/.vim` on Unix. Use one data root per independent setup. Use repository URLs for portable declarations. Absolute local paths must also exist on the other machine.
 
 Packview checks out each revision into its own native optional package and activates it with `:packadd`. Updates stage checkouts before replacing the lock, so a failure later in a batch leaves the previous selection intact. Existing checked-out revisions remain available for rollback and running Vim sessions. Sync checks the HEAD and tracked changes of existing target checkouts. Failed syncs can leave complete, unselected checkouts in the data root. There is currently no automatic pruning.
+
+After removing a declaration and restarting Vim, look under **Discovered · undeclared Packview installs**. Press **C** or click **Clean (C)** to review all undeclared installs together. The prompt lists each plugin and its checkout count. To uninstall a single plugin, select it and press **x**. Type **y** to delete all of its checkouts in the Packview data directory, including local changes. Packview keeps the recorded revision in the lockfile so adding the declaration again can restore that version.
 
 In `:Packview`, put the cursor on a managed plugin and press **d** to disable it. Press **d** again to re-enable it. Packview remembers the choice in a `.disabled` file beside the lockfile (for example, `packview.lock.disabled`). A waiting plugin loses its command and filetype triggers immediately. An already-loaded plugin shows **Restart required** because its commands, mappings, timers and autocommands can remain active until Vim exits. On the next launch Packview skips it entirely.
 

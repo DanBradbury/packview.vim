@@ -276,7 +276,7 @@ def ApplyConfig(toggle: string)
     endfor
     OnFiletype(&filetype)
     if panel > 0 && bufloaded(panel)
-        discovered = Discovery.Scan(root, manager)
+        discovered = Discover()
     endif
     Refresh()
 enddef
@@ -705,11 +705,140 @@ def ManagedStatus(): list<dict<any>>
     return rows
 enddef
 
-export def Status(): list<dict<any>>
-    return ManagedStatus() + Discovery.Scan(root, manager)
+def OrphanPackages(name: string): list<string>
+    var packages: list<string> = []
+    var base = root .. '/versions/' .. name
+    if name !~# '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || getftype(base) !=# 'dir'
+        return packages
+    endif
+    for sha in readdir(base)
+        if !Revision(sha)
+            continue
+        endif
+        var path = Package(name, sha)
+        if getftype(path .. '/.git') !=# 'dir'
+            continue
+        endif
+        # Check every wrapper: on Windows a junction can occur mid-path.
+        var parent = path
+        while parent !=# root && getftype(parent) ==# 'dir'
+                && resolve(parent)->substitute('\\', '/', 'g') ==# substitute(parent, '\\', '/', 'g')
+            parent = strpart(parent, 0, strridx(parent, '/'))
+        endwhile
+        if parent ==# root
+            add(packages, path)
+        endif
+    endfor
+    return packages
 enddef
 
-const menu = [['Plugins', '1'], ['Install', 'i'], ['Update', 'u'], ['Restore', 'R'], ['Reload', 'r'], ['Profile', 'p'], ['Help', '?']]
+def Discover(): list<dict<any>>
+    var rows = Discovery.Scan(root, manager)
+    var versions = root .. '/versions'
+    if getftype(versions) !=# 'dir'
+        return rows
+    endif
+    var inUse = mapnew(keys(specs) + keys(active), (_, n) => tolower(n))
+    for name in readdir(versions)
+        if index(inUse, tolower(name)) >= 0
+            continue
+        endif
+        var packages = OrphanPackages(name)
+        if !empty(packages)
+            add(rows, {id: 'orphan/' .. name, name: name, path: versions .. '/' .. name,
+                packages: packages, state: 'orphan', reason: 'no longer declared', loaded: '', locked: '', ms: 0.0})
+        endif
+    endfor
+    return rows
+enddef
+
+def RemovePackageDir(path: string)
+    var entries = readdirex(path)
+    # Keep .git until last so an interrupted cleanup is still discoverable.
+    sort(entries, (a, b) => (a.name ==# '.git' ? 1 : 0) - (b.name ==# '.git' ? 1 : 0))
+    for entry in entries
+        var child = path .. (has('win32') ? '\' : '/') .. entry.name
+        if entry.type ==# 'dir'
+            RemovePackageDir(child)
+        else
+            # Git object files can have the Windows read-only attribute.
+            if has('win32') && entry.type ==# 'file' && filewritable(child) == 0
+                setfperm(child, 'rw-------')
+            endif
+            if delete(child, index(['linkd', 'junction'], entry.type) >= 0 ? 'd' : '') != 0
+                throw 'Cannot remove ' .. child
+            endif
+        endif
+    endfor
+    if delete(path, 'd') != 0
+        throw 'Cannot remove ' .. path
+    endif
+enddef
+
+def RemoveCheckout(path: string)
+    var target = path
+    if has('win32')
+        # Git packfiles can exceed MAX_PATH beneath a versioned checkout.
+        target = tr(path, '/', '\')
+        if target !~# '^\\\\?\\'
+            target = stridx(target, '\\') == 0 ? '\\?\UNC\' .. strpart(target, 2) : '\\?\' .. target
+        endif
+    endif
+    RemovePackageDir(target)
+    var parent = fnamemodify(path, ':h')
+    # Remove only empty wrappers, ending at versions/<name>.
+    for depth in range(5)
+        if !empty(readdir(parent)) || delete(parent, 'd') != 0
+            break
+        endif
+        parent = fnamemodify(parent, ':h')
+    endfor
+enddef
+
+export def Clean(selected: string = '')
+    Reload()
+    var candidates = filter(copy(discovered), (_, row) => row.state ==# 'orphan'
+        && (empty(selected) || row.id ==# selected))
+    if empty(candidates)
+        operation = 'No undeclared Packview installs to clean'
+        Refresh()
+        return
+    endif
+    var lines = ['Uninstall these Packview plugins?']
+    for row in candidates
+        var count = len(row.packages)
+        add(lines, printf('  %s (%d checkout%s)', row.name, count, count == 1 ? '' : 's'))
+    endfor
+    add(lines, 'Delete the listed checkouts, including local changes? [y/N] ')
+    if index(['y', 'yes'], tolower(input(join(lines, "\n")))) < 0
+        return
+    endif
+    var guard = LockGuard()
+    try
+        Reload()
+        for row in candidates
+            if index(discovered, row) < 0
+                throw 'Cleanup list changed. Review it again before uninstalling.'
+            endif
+        endfor
+        for row in candidates
+            for path in row.packages
+                RemoveCheckout(path)
+            endfor
+        endfor
+        operation = 'Uninstalled ' .. join(mapnew(candidates, (_, row) => row.name), ', ')
+    finally
+        delete(guard, 'd')
+        discovered = Discover()
+        Refresh()
+    endtry
+enddef
+
+export def Status(): list<dict<any>>
+    return ManagedStatus() + Discover()
+enddef
+
+const menu = [['Plugins', '1'], ['Install', 'i'], ['Update', 'u'], ['Restore', 'R'], ['Clean', 'C'], ['Reload', 'r'], ['Profile', 'p'], ['Help', '?']]
 
 def Palette()
     var basic = (has('win32') && !has('gui_running') && !&termguicolors) || str2nr(&t_Co) < 256
@@ -785,7 +914,9 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>)
         var info = [['Source', get(spec, 'repo', get(get(active, row.name, {}), 'repo', ''))],
             ['State', row.state], ['Loaded', row.loaded], ['Locked', row.locked],
             ['Depends', join(get(spec, 'depends', []), ', ')]]
-        if has_key(row, 'path')
+        if row.state ==# 'orphan'
+            info = [['Path', row.path], ['Cleanup', 'Press x to uninstall all installed revisions']]
+        elseif has_key(row, 'path')
             info = [['Path', row.path], ['Migrate', empty(config) ? 'Space to select, m to review adoption' : 'Press m to review a manifest entry']]
         endif
         for field in info
@@ -841,8 +972,8 @@ def Refresh()
             Span(lines, marks, 'Keyboard', 'Header')
             for item in [['j / k', 'Select next / previous plugin'], ['Enter', 'Expand plugin or activate toolbar button'],
                     [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / U', 'Load / update selected plugin'], ['i / u / R', 'Install / update all / restore locked revisions'],
-                    ['o', 'Open selected plugin on GitHub'],
-                    ['d', 'Disable / re-enable selected managed plugin'], ['r / e', 'Reload / edit configuration'], ['1 / p / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
+                    ['o', 'Open selected plugin on GitHub'], ['d', 'Disable / re-enable selected managed plugin'], ['x / C', 'Uninstall selected / all undeclared Packview plugins'],
+                    ['r / e', 'Reload / edit configuration'], ['1 / p / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
                 add(lines, '    ')
                 Span(lines, marks, printf('%-12s', item[0]), 'Accent')
                 Span(lines, marks, item[1], 'Header')
@@ -850,6 +981,7 @@ def Refresh()
         else
             var sections: list<list<string>> = [['Load errors', 'load error; restart'], ['Restart required', 'restart required'],
                 ['Missing', 'missing'], ['Loaded', 'loaded'], ['Waiting', 'waiting'], ['Disabled', 'disabled'],
+                ['Discovered · undeclared Packview installs · x to uninstall', 'orphan'],
                 [empty(config) ? 'Discovered · Space to select, m to adopt' : 'Discovered · m to migrate', 'discovered']]
             if view ==# 'Profile'
                 sections = [['Load time · slowest first', 'profile']]
@@ -912,7 +1044,7 @@ export def Dashboard()
     if !initialized
         Reload()
     endif
-    discovered = Discovery.Scan(root, manager)
+    discovered = Discover()
     devinfo = {}
     var wins = panel > 0 ? win_findbuf(panel) : []
     if !empty(wins)
@@ -943,6 +1075,8 @@ export def Dashboard()
         nnoremap <silent><buffer> o <Cmd>call packview#Row('open')<CR>
         nnoremap <silent><buffer> L <Cmd>call packview#Row('load')<CR>
         nnoremap <silent><buffer> d <Cmd>call packview#Row('toggle')<CR>
+        nnoremap <silent><buffer> C <Cmd>call packview#Clean()<CR>
+        nnoremap <silent><buffer> x <Cmd>call packview#Row('clean')<CR>
         nnoremap <silent><buffer> U <Cmd>call packview#Row('update')<CR>
         nnoremap <silent><buffer> e <Cmd>call packview#Edit()<CR>
         nnoremap <silent><buffer> r <Cmd>PackviewReload<CR>
@@ -1001,6 +1135,8 @@ export def Activate()
         if line('.') == button.lnum && col('.') >= button.col && col('.') < button.endcol
             if index(['Plugins', 'Profile', 'Help'], button.action) >= 0
                 Page(button.action)
+            elseif button.action ==# 'Clean'
+                Clean()
             elseif button.action ==# 'Reload'
                 Reload()
             else
@@ -1021,7 +1157,7 @@ def OpenRepository(name: string)
             if row.id ==# name
                 source = get(row, 'repo', '')
                 if empty(source)
-                    source = row.path
+                    source = row.state ==# 'orphan' ? row.packages[0] : row.path
                 endif
                 break
             endif
@@ -1052,6 +1188,10 @@ export def Row(action: string)
         OpenRepository(name)
         return
     endif
+    if action ==# 'clean' && stridx(name, 'orphan/') != 0
+        echo 'Select an undeclared Packview installation to uninstall'
+        return
+    endif
     if action ==# 'migrate' && empty(config) && !empty(marked)
         ReviewAdoption(filter(copy(discovered), (_, row) => has_key(marked, row.id)))
         return
@@ -1059,7 +1199,13 @@ export def Row(action: string)
     if action ==# 'mark' || action ==# 'migrate' || (action !=# 'details' && stridx(name, '/') >= 0)
         for row in discovered
             if row.id ==# name
-                if action ==# 'mark' && empty(config)
+                if row.state ==# 'orphan'
+                    if action ==# 'clean'
+                        Clean(row.id)
+                    else
+                        echo 'Press x to uninstall this undeclared plugin'
+                    endif
+                elseif action ==# 'mark' && empty(config)
                     if has_key(marked, name)
                         remove(marked, name)
                     else
