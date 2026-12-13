@@ -134,6 +134,10 @@ def ConfigPath(): string
 enddef
 
 export def Reload()
+    ApplyConfig('')
+enddef
+
+def ApplyConfig(toggle: string)
     var nextconfig = ConfigPath()
     var nextroot = Path(get(g:, 'packview_root', DefaultDir() .. '/packview-data'))
     var nextlock = Path(get(g:, 'packview_lock', empty(nextconfig) ? DefaultDir() .. '/packview.lock' : nextconfig .. '.lock'))
@@ -148,6 +152,19 @@ export def Reload()
         throw empty(nextconfig) ? 'Expected g:packview_plugins to be a List' : 'Expected a JSON array in ' .. nextconfig
     endif
     var next: dict<dict<any>> = {}
+    var disabledFile = nextlock .. '.disabled'
+    var disabled: list<string> = getftype(disabledFile) == '' ? [] : ReadJson(disabledFile)
+    if !empty(toggle)
+        if !has_key(specs, toggle)
+            throw 'Plugin is no longer declared: ' .. toggle
+        endif
+        var position = index(disabled, toggle)
+        if specs[toggle].enabled && position < 0
+            add(disabled, toggle)
+        elseif !specs[toggle].enabled && position >= 0
+            remove(disabled, position)
+        endif
+    endif
     var names: list<string> = []
     var owners: dict<string> = {}
     for item in raw
@@ -171,6 +188,12 @@ export def Reload()
         endif
         if spec.branch != '' && (spec.commit != '' || spec.branch !~# '^[A-Za-z0-9_][A-Za-z0-9_./-]*$')
             throw 'Invalid or conflicting branch for ' .. name
+        endif
+        if name ==# toggle && !spec.enabled
+            throw 'Enable ' .. name .. ' in your plugin declaration first'
+        endif
+        if index(disabled, name) >= 0
+            spec.enabled = false
         endif
         if spec.commit != '' && !Revision(spec.commit)
             throw 'Expected full commit SHA for ' .. name
@@ -207,6 +230,19 @@ export def Reload()
         Visit(name, next, visited)
     endfor
     var nextlocks = ReadLocks(nextlock)
+    if !empty(toggle)
+        if !has_key(next, toggle)
+            throw 'Plugin is no longer declared: ' .. toggle
+        endif
+        var tmp = disabledFile .. '.new-' .. getpid()
+        try
+            if writefile([json_encode(sort(disabled))], tmp, 's') != 0 || rename(tmp, disabledFile) != 0
+                throw 'Cannot save disabled plugins: ' .. disabledFile
+            endif
+        finally
+            delete(tmp)
+        endtry
+    endif
     for cmd in keys(stubs)
         RemoveStub(cmd)
     endfor
@@ -805,7 +841,7 @@ def Refresh()
             Span(lines, marks, 'Keyboard', 'Header')
             for item in [['j / k', 'Select next / previous plugin'], ['Enter', 'Expand plugin or activate toolbar button'],
                     [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / U', 'Load / update selected plugin'], ['i / u / R', 'Install / update all / restore locked revisions'],
-                    ['r / e', 'Reload / edit configuration'], ['1 / p / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
+                    ['d', 'Disable / re-enable selected managed plugin'], ['r / e', 'Reload / edit configuration'], ['1 / p / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
                 add(lines, '    ')
                 Span(lines, marks, printf('%-12s', item[0]), 'Accent')
                 Span(lines, marks, item[1], 'Header')
@@ -904,6 +940,7 @@ export def Dashboard()
         nnoremap <silent><buffer> <Space> <Cmd>call packview#Row('mark')<CR>
         nnoremap <silent><buffer> m <Cmd>call packview#Row('migrate')<CR>
         nnoremap <silent><buffer> L <Cmd>call packview#Row('load')<CR>
+        nnoremap <silent><buffer> d <Cmd>call packview#Row('toggle')<CR>
         nnoremap <silent><buffer> U <Cmd>call packview#Row('update')<CR>
         nnoremap <silent><buffer> e <Cmd>call packview#Edit()<CR>
         nnoremap <silent><buffer> r <Cmd>PackviewReload<CR>
@@ -1007,6 +1044,17 @@ export def Row(action: string)
     endif
     if action ==# 'load'
         Load(name, 'dashboard')
+    elseif action ==# 'toggle'
+        var guard = LockGuard()
+        try
+            ApplyConfig(name)
+            operation = specs[name].enabled ? 'Re-enabled ' .. name : 'Disabled ' .. name
+            if !specs[name].enabled && has_key(active, name)
+                operation ..= ' (restart Vim to stop the loaded plugin)'
+            endif
+        finally
+            delete(guard, 'd')
+        endtry
     elseif action ==# 'update'
         Run('update', [name], '')
     else

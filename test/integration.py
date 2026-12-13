@@ -309,6 +309,31 @@ call assert_equal(1, b:sample_loaded)
 call assert_equal('filetype sample', packview#Status()[0].reason)
 call assert_equal('disabled', packview#Status()[1].state)""")
     manifest.write_text(json.dumps(specs))
+    run(work, """Packview
+call search(' base   ', 'w')
+try
+    normal d
+    throw 'expected dependency check'
+catch /tool depends on disabled plugin base/
+endtry
+call search(' tool   ', 'w')
+normal d
+call assert_equal(0, exists(':Example'))
+PackviewReload
+call assert_equal('disabled', packview#Status()[1].state)""")
+    run(work, """call assert_equal(0, exists(':Example'))
+Packview
+call search(' tool$', 'w')
+normal d
+call assert_equal(2, exists(':Example'))
+Example
+normal d
+call assert_equal('restart required', packview#Status()[1].state)""")
+    run(work, """call assert_equal('disabled', packview#Status()[1].state)
+Packview
+call search(' tool$', 'w')
+normal d
+call assert_equal('waiting', packview#Status()[1].state)""")
     new = version(tool, impl + "\nlet g:new_version = 1")
     run(work, """PackviewRestore!
 Example

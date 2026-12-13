@@ -126,7 +126,9 @@ Set `g:packview_root` to override the package data directory. The default is `pa
 
 Packview checks out each revision into its own native optional package and activates it with `:packadd`. Updates stage checkouts before replacing the lock, so a failure later in a batch leaves the previous selection intact. Existing checked-out revisions remain available for rollback and running Vim sessions. Sync checks the HEAD and tracked changes of existing target checkouts. Failed syncs can leave complete, unselected checkouts in the data root. There is currently no automatic pruning.
 
-To disable a plugin, set `'enabled': v:false` in the vimrc list and restart, or re-evaluate the list and run `:PackviewReload`. A waiting plugin loses its command triggers immediately. An already-loaded plugin shows **restart required**, as does a loaded plugin whose selected revision changes. Restarting applies the new selection cleanly. Vim plugins can register arbitrary commands, mappings, timers and autocommands, so Packview does not attempt a generic unload.
+In `:Packview`, put the cursor on a managed plugin and press **d** to disable it. Press **d** again to re-enable it. Packview remembers the choice in a `.disabled` file beside the lockfile (for example, `packview.lock.disabled`). A waiting plugin loses its command and filetype triggers immediately. An already-loaded plugin shows **Restart required** because its commands, mappings, timers and autocommands can remain active until Vim exits. On the next launch Packview skips it entirely.
+
+Disable enabled dependents first, and re-enable their dependencies first. If the declaration itself sets `enabled` to false, edit the declaration to enable it. For plugins in **Discovered**, use **m** to start adoption before managing them with **d**.
 
 Concurrent syncs using the same lockfile are rejected. If a worker is forcibly terminated, verify that no sync is running before removing a leftover `.busy` directory next to the lockfile.
 
