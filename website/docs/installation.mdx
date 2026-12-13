@@ -1,0 +1,50 @@
+---
+title: Installation
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+Packview runs in mainline Vim with Vim9 script support. You’ll need Git on your PATH.
+
+## Install the manager
+
+Clone Packview into a native `start` package directory. Vim will pick it up on the next launch.
+
+<Tabs groupId="platform">
+<TabItem value="unix" label="Linux / macOS">
+
+```sh
+git clone https://github.com/DanBradbury/packview.vim.git ~/.vim/pack/local/start/packview.vim
+```
+
+</TabItem>
+<TabItem value="windows" label="Windows (PowerShell)">
+
+```powershell
+git clone https://github.com/DanBradbury/packview.vim.git "$HOME/vimfiles/pack/local/start/packview.vim"
+```
+
+</TabItem>
+</Tabs>
+
+## Declare your first plugins
+
+Add this to your vimrc. To open the file Vim used for this session, run `:edit $MYVIMRC`.
+
+```vim
+let g:packview_plugins = [
+      \ {'repo': 'tpope/vim-fugitive'},
+      \ {'repo': 'preservim/nerdtree', 'commands': ['NERDTreeToggle']},
+      \ ]
+
+nnoremap <Leader>n :NERDTreeToggle<CR>
+```
+
+## Install and verify
+
+Restart Vim, run `:PackviewInstall`, then open `:Packview`. Once installation finishes, Fugitive should show as **loaded** and NERDTree as **waiting**. Run `:NERDTreeToggle` to load NERDTree, then reopen the dashboard to see the command recorded as its trigger.
+
+:::tip
+Moving an existing setup? [Adopt your installed revisions](./migration.md) before running the first install.
+:::

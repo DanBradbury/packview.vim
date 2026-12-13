@@ -1,0 +1,22 @@
+:root {
+  --ifm-color-primary: #17694a;
+  --ifm-color-primary-dark: #145e42;
+  --ifm-color-primary-darker: #13593e;
+  --ifm-color-primary-darkest: #104934;
+  --ifm-color-primary-light: #197452;
+  --ifm-color-primary-lighter: #1a7955;
+  --ifm-color-primary-lightest: #1e8960;
+  --ifm-heading-letter-spacing: -0.025em;
+  --ifm-font-family-base: 'Segoe UI', system-ui, sans-serif;
+  --ifm-navbar-shadow: 0 1px 0 var(--ifm-color-emphasis-200);
+  --ifm-menu-color-active: var(--ifm-color-primary);
+}
+[data-theme='dark'] {
+  --ifm-color-primary: #80dbac;
+  --ifm-background-color: #131b18;
+  --ifm-navbar-background-color: #18221d;
+}
+.navbar__title { letter-spacing: -0.04em; }
+.theme-doc-markdown h1 { letter-spacing: -0.045em; }
+.theme-doc-markdown img { border-radius: 8px; }
+.theme-doc-sidebar-menu > li + li { margin-top: 1.25rem; }
