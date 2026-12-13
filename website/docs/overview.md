@@ -3,9 +3,9 @@ slug: /
 title: Overview
 ---
 
-# Packview for Vim
+# Packview.vim
 
-Declare plugins in your vimrc, then open `:Packview` to see what loaded in this Vim session, what triggered each plugin, and how long it took.
+Declare plugins in your vimrc, then open `:Packview` to see what loaded, disable individual plugins, profile load impact of plugins, and more.
 
 ![Packview dashboard showing loaded plugins, triggers and load times](/screenshot.png)
 
