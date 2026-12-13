@@ -16,11 +16,15 @@ export def Scan(root: string, manager: string): list<dict<any>>
     var plugs = get(g:, 'plugs', {})
     for name in get(g:, 'plugs_order', keys(plugs)->sort())
         if has_key(plugs, name)
-            add(rows, External(name, plugs[name].dir, 'vim-plug'))
+            var row = External(name, plugs[name].dir, 'vim-plug')
+            row.repo = get(plugs[name], 'uri', '')
+            add(rows, row)
         endif
     endfor
     for bundle in get(g:, 'vundle#bundles', [])
-        add(rows, External(bundle.name, bundle.rtpath, 'Vundle'))
+        var row = External(bundle.name, bundle.rtpath, 'Vundle')
+        row.repo = get(bundle, 'uri', '')
+        add(rows, row)
     endfor
     for row in rows
         seen[PathKey(row.path)] = true

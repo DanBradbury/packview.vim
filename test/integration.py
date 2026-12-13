@@ -51,13 +51,17 @@ qa!
                            "-n", "-es", "-S", str(check)], timeout=90,
                           env=dict(os.environ, PV_WORK=work.as_posix(),
                                    PV_ROOT=root, PV_PROJECT=PROJECT.as_posix(), PV_VIMRC=str(vimrc or ""),
-                                   HOME=str(work), USERPROFILE=str(work)))
+                                   MYVIMRC="", HOME=str(work), USERPROFILE=str(work)))
     if proc.returncode or error.exists():
         raise RuntimeError(error.read_text() if error.exists() else proc.returncode)
 
 
 def discovery(work):
     work.mkdir()
+    opener = work / "autoload" / "dist" / "vim9.vim"
+    opener.parent.mkdir(parents=True)
+    opener.write_text("function! dist#vim9#Open(url) abort\n"
+                      "    let g:opened_repo = a:url\nendfunction\n", encoding="utf-8")
     packages = work / "pack" / "vendor"
     (packages / "start" / "shared").mkdir(parents=True)
     optional = packages / "opt" / "shared"
@@ -72,12 +76,15 @@ let g:plugs = {'tree': {'uri': 'https://git::@github.com/fixture/tree.git',
 let g:vundle#bundles = [{'name': 'sample', 'uri': 'https://github.com/fixture/sample.git',
     \\ 'rtpath': $PV_WORK . '/bundle/sample'}]
 Packview
+execute 'source ' . fnameescape($PV_WORK . '/autoload/dist/vim9.vim')
 call assert_equal(5, len(packview#Status()))
 call assert_equal(0, filereadable(g:packview_config))
 call assert_match('native start', join(getline(1, '$')))
 call assert_match('native opt', join(getline(1, '$')))
 call search('shared .*native opt')
 call packview#Row('details')
+normal o
+call assert_equal('https://github.com/fixture/shared', g:opened_repo)
 call assert_match('Path', getline(line('.') + 1))
 call packview#Row('migrate')
 call assert_equal([{'repo': 'https://github.com/fixture/shared.git', 'lazy': v:true}], json_decode(join(getline(1,'$'))))
@@ -85,6 +92,8 @@ call assert_equal(0, filereadable(g:packview_config))
 bwipeout!
 call cursor(1, 1)
 call search('tree .*vim-plug')
+normal o
+call assert_equal('https://github.com/fixture/tree', g:opened_repo)
 call packview#Row('migrate')
 call assert_equal([{'repo': 'https://github.com/fixture/tree.git', 'commands': ['TreeToggle'],
     \\ 'filetypes': ['tree'], 'lazy': v:true}], json_decode(join(getline(1,'$'))))
@@ -115,6 +124,10 @@ call assert_equal(0, exists(':TreeToggle'))
 unlet g:plugs g:vundle#bundles
 PackviewReload
 call assert_equal(2, exists(':TreeToggle'))
+call cursor(1, 1)
+call search('sample')
+normal o
+call assert_equal('https://github.com/fixture/sample', g:opened_repo)
 call assert_equal(4, len(packview#Status()))""")
     sample = work / "sample"
     sample.mkdir()

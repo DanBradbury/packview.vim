@@ -841,6 +841,7 @@ def Refresh()
             Span(lines, marks, 'Keyboard', 'Header')
             for item in [['j / k', 'Select next / previous plugin'], ['Enter', 'Expand plugin or activate toolbar button'],
                     [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / U', 'Load / update selected plugin'], ['i / u / R', 'Install / update all / restore locked revisions'],
+                    ['o', 'Open selected plugin on GitHub'],
                     ['d', 'Disable / re-enable selected managed plugin'], ['r / e', 'Reload / edit configuration'], ['1 / p / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
                 add(lines, '    ')
                 Span(lines, marks, printf('%-12s', item[0]), 'Accent')
@@ -939,6 +940,7 @@ export def Dashboard()
         nnoremap <silent><buffer> k <Cmd>call packview#Move(-1)<CR>
         nnoremap <silent><buffer> <Space> <Cmd>call packview#Row('mark')<CR>
         nnoremap <silent><buffer> m <Cmd>call packview#Row('migrate')<CR>
+        nnoremap <silent><buffer> o <Cmd>call packview#Row('open')<CR>
         nnoremap <silent><buffer> L <Cmd>call packview#Row('load')<CR>
         nnoremap <silent><buffer> d <Cmd>call packview#Row('toggle')<CR>
         nnoremap <silent><buffer> U <Cmd>call packview#Row('update')<CR>
@@ -1010,9 +1012,44 @@ export def Activate()
     Row('details')
 enddef
 
+def OpenRepository(name: string)
+    var source = ''
+    if has_key(specs, name)
+        source = specs[name].repo
+    else
+        for row in discovered
+            if row.id ==# name
+                source = get(row, 'repo', '')
+                if empty(source)
+                    source = row.path
+                endif
+                break
+            endif
+        endfor
+    endif
+    if !empty(source) && !empty(getftype(source .. '/.git'))
+        try
+            source = Git(['-C', source, 'config', '--get', 'remote.origin.url'])
+        catch /^Git /
+            source = ''
+        endtry
+    endif
+    var slug = substitute(source, '\c^\%(https\?://\%(git::@\)\?github\.com/\|git@github\.com:\|ssh://git@github\.com/\|git://github\.com/\)', '', '')
+    slug = substitute(slug, '/$', '', '')->substitute('\.git$', '', '')
+    if slug =~# '^[A-Za-z0-9-]\+/[A-Za-z0-9_.-]\+$' && slug !~# '/\.\{1,2}$'
+        dist#vim9#Open('https://github.com/' .. slug)
+    else
+        echo 'No GitHub repository found for this plugin'
+    endif
+enddef
+
 export def Row(action: string)
     var name = get(targets, string(line('.')), '')
     if empty(name)
+        return
+    endif
+    if action ==# 'open'
+        OpenRepository(name)
         return
     endif
     if action ==# 'migrate' && empty(config) && !empty(marked)
