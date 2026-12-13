@@ -454,11 +454,10 @@ call assert_equal(1, failed)
 call delete(g:packview_config . '.lock.busy', 'd')
 """)
     # Exercise the HTTPS spec/resolution path offline via Git's URL rewriting.
-    bundle = work / "fixture.bundle"
-    git(base, "bundle", "create", str(bundle), "--all")
+    git(base, "config", "uploadpack.allowFilter", "true")
     manifest.write_text(json.dumps([dict(repo="fixture/base", branch="main")]))
     lock.unlink()
-    os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{bundle.as_posix()}.insteadOf",
+    os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{base.as_uri()}.insteadOf",
                       GIT_CONFIG_VALUE_0="https://github.com/fixture/base")
     run(work, """PackviewInstall!
 call assert_equal(1, g:base_runs)
@@ -467,6 +466,8 @@ Packview
 normal! 7G
 call packview#Row('details')
 close""", root="remote fixture")
+    checkout = next((work / "remote fixture").rglob("pv_base"))
+    assert git(checkout, "config", "--get", "remote.origin.partialclonefilter") == "blob:none"
     assert json.loads(lock.read_text())["base"]["repo"] == "https://github.com/fixture/base"
     run(work, """PackviewInstall
 let start = reltime()

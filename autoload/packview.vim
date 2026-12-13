@@ -467,12 +467,11 @@ def InstallVersion(name: string, sha: string)
             # of source worktrees, alternates and filesystem hard links.
             var bundle = stage .. '/source.bundle'
             Git(['-C', source, 'bundle', 'create', bundle, '--all'])
-            source = bundle
-        endif
-        Git(['clone', '--no-checkout', '--', source, target])
-        if source !=# specs[name].repo
-            Git(['-C', target, 'remote', 'set-url', 'origin', specs[name].repo])
-            delete(source)
+            Git(['clone', '--no-checkout', '--', bundle, target])
+            Git(['-C', target, 'remote', 'set-url', 'origin', source])
+            delete(bundle)
+        else
+            Git(['clone', '--filter=blob:none', '--no-checkout', '--', source, target])
         endif
         Git(['-C', target, 'checkout', '--detach', sha])
         if filereadable(target .. '/.gitmodules')
