@@ -419,6 +419,81 @@ call assert_equal(1, failed)""", root="remote fixture")
           "disable/reload, update, pinned fresh restore and failed transaction.")
 
 
+def dev_mode(work):
+    work.mkdir()
+    source = work / "source" / "tool"
+    source.mkdir(parents=True)
+    git(source, "init", "-qb", "main")
+    sha = version(source, "let g:loaded_from = 'installed'")
+    checkout = work / "checkouts" / "tool"
+    checkout.mkdir(parents=True)
+    git(checkout, "init", "-qb", "main")
+    version(checkout, "let g:loaded_from = 'committed'")
+    # Uncommitted edits and after/plugin must both load from the folder.
+    (checkout / "plugin" / "fixture.vim").write_text("let g:loaded_from = 'working'\n")
+    (checkout / "after" / "plugin").mkdir(parents=True)
+    (checkout / "after" / "plugin" / "late.vim").write_text("let g:after_runs = get(g:, 'after_runs', 0) + 1\n")
+    manifest = work / "manifest.json"
+    lock = work / "manifest.json.lock"
+    entry = dict(repo=source.as_posix())
+    manifest.write_text(json.dumps([entry]))
+    run(work, "PackviewInstall!\ncall assert_equal('installed', g:loaded_from)")
+    locked = lock.read_bytes()
+    manifest.write_text(json.dumps([dict(entry, dev=True)]))
+    version(source, "let g:loaded_from = 'newer'")
+    before = git(checkout, "status", "--porcelain")
+    dev_path = "let g:packview_dev_path = $PV_WORK . '/checkouts'\nPackviewReload\n"
+    run(work, dev_path + """call assert_equal('working', g:loaded_from)
+doautocmd VimEnter
+call assert_equal(1, g:after_runs)
+call assert_equal('loaded', packview#Status()[0].state)
+call assert_equal('dev', packview#Status()[0].loaded)
+PackviewUpdate!
+call assert_match('skipped dev: tool', execute('messages'))
+PackviewRestore!
+PackviewInstall!
+Packview
+call assert_match('dev   main (uncommitted changes)', join(getline(1, '$'), "\\n"))
+call assert_match('checkouts.tool', join(getline(1, '$'), "\\n"))
+close
+let entries = json_decode(join(readfile(g:packview_config)))
+unlet entries[0].dev
+call writefile([json_encode(entries)], g:packview_config)
+PackviewReload
+call assert_equal('restart required', packview#Status()[0].state)""")
+    assert lock.read_bytes() == locked and json.loads(locked)["tool"]["commit"] == sha
+    assert git(checkout, "status", "--porcelain") == before
+    # Turning dev off returns to the locked revision.
+    run(work, "call assert_equal('installed', g:loaded_from)")
+    # Through a real startup, after/plugin runs exactly once, whether the plugin
+    # loads with the other plugins or later from a filetype trigger.
+    vimrc = work / "dev.vim"
+    result = work / "dev.txt"
+    for extra, args in [({}, []), (dict(filetypes=["vim"]), [str(work / "sample.vim")])]:
+        manifest.write_text(json.dumps([dict(entry, dev=True, **extra)]))
+        vimrc.write_text("set nocompatible nomore\n"
+                         "execute 'set runtimepath^=' . fnameescape($PV_PROJECT)\n"
+                         "let g:packview_config = $PV_WORK . '/manifest.json'\n"
+                         "let g:packview_root = $PV_WORK . '/installed packages'\n"
+                         "let g:packview_dev_path = $PV_WORK . '/checkouts'\n"
+                         "filetype plugin on\n", encoding="utf-8")
+        result.unlink(missing_ok=True)
+        subprocess.run([VIM, "-N", "-u", str(vimrc), "-U", "NONE", "-i", "NONE", "-n", "-es", *args,
+                        "-c", "autocmd VimEnter * call writefile([g:loaded_from, string(g:after_runs)], $PV_RESULT) | qa!"],
+                       env=dict(os.environ, PV_PROJECT=PROJECT.as_posix(), PV_WORK=work.as_posix(),
+                                PV_RESULT=result.as_posix()), check=True, timeout=30)
+        assert result.read_text().splitlines() == ["working", "1"]
+    # A missing folder is an error, not a silent fallback to the installed copy.
+    manifest.write_text(json.dumps([dict(entry, dev=True)]))
+    run(work, """let g:packview_dev_path = $PV_WORK . '/nowhere'
+PackviewReload
+call assert_false(exists('g:loaded_from'))
+call assert_equal('missing', packview#Status()[0].state)
+call assert_match('Dev folder missing', packview#Status()[0].reason)
+call assert_match('Dev folder missing', execute('messages'))""")
+    print("Passed dev mode: working folder load, skipped sync, dashboard, toggle off and missing folder.")
+
+
 def real_plugins(work, bundle):
     manifest = []
     for name in ("nerdtree", "vim-fugitive"):
@@ -450,6 +525,7 @@ if __name__ == "__main__":
     try:
         vimrc_adoption(directory / "vimrc adoption")
         discovery(directory / "discovery")
+        dev_mode(directory / "dev mode")
         main(directory)
         if len(sys.argv) > 2:
             real_plugins(directory, Path(sys.argv[2]))

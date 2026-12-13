@@ -92,8 +92,29 @@ The dashboard opens in its own tab. Use **j/k** to move between plugins and **En
 | `depends` | List of declared plugin names. Dependencies load first. Missing dependencies, cycles, and enabled plugins depending on disabled ones are config errors. |
 | `branch` | Follow this Git branch on update. The default follows the remote's HEAD. |
 | `commit` | Pin a full 40-character Git commit instead of following a branch. After changing a pin, run `:PackviewUpdate name`. |
+| `dev` | Boolean, default false. Load your own working folder in place of the installed copy. See [Develop a plugin](#develop-a-plugin). |
 
 An enabled plugin with no triggers loads when the manager starts or when installation completes, unless marked lazy. Filetype loads rerun Vim's standard ftplugin and indent handlers for the current buffer. Plugins that need to observe the initial BufRead or their own initial FileType autocommands should load eagerly. Command aliases, custom completion, keymap triggers and post-install build hooks are outside the current implementation.
+
+## Develop a plugin
+
+Tell Packview where your checkouts live, then flag the plugin you are working on.
+
+```vim
+let g:packview_dev_path = '~/Documents/GitHub'
+let g:packview_plugins = [
+      \ {'repo': 'DanBradbury/tokyonight.vim', 'dev': v:true},
+      \ ]
+```
+
+In a JSON manifest the field is `"dev": true`. Restart Vim. Packview loads `g:packview_dev_path` + plugin name as it is on disk, uncommitted edits included. Edit, restart, repeat.
+
+- The dashboard marks the plugin **dev** and shows its folder, branch and whether it has uncommitted changes.
+- Install, update and restore skip dev plugins and never write to your folder. Their lock entries are kept.
+- If the folder is missing, Packview reports an error. It does not fall back to the installed copy.
+- Help tags are not generated. Run `:helptags` on the folder's `doc` directory if you need them.
+
+When you are done, push your work, remove `dev` and run `:PackviewUpdate name`.
 
 ## Reproducibility and config reload
 

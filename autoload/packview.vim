@@ -29,6 +29,9 @@ var progress_file = ''
 var result_file = ''
 var snapshot = ''
 var marked: dict<bool> = {}
+# Branch and dirty state of dev checkouts, cached between dashboard repaints.
+var devinfo: dict<string> = {}
+var skipped = ''
 
 def DefaultDir(): string
     return expand(has('win32') ? '~/vimfiles' : '~/.vim')
@@ -152,7 +155,7 @@ export def Reload()
             throw 'Every plugin needs a repo string'
         endif
         for field in keys(item)
-            if index(['repo', 'name', 'enabled', 'lazy', 'branch', 'commit', 'depends', 'commands', 'filetypes'], field) < 0
+            if index(['repo', 'name', 'enabled', 'lazy', 'branch', 'commit', 'depends', 'commands', 'filetypes', 'dev'], field) < 0
                 throw 'Unknown plugin option: ' .. field
             endif
         endfor
@@ -161,9 +164,9 @@ export def Reload()
         if type(name) != v:t_string || name !~# '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || has_key(next, name) || index(mapnew(names, (_, n) => tolower(n)), tolower(name)) >= 0
             throw 'Duplicate or invalid plugin name: ' .. string(name)
         endif
-        var spec = extend({enabled: true, lazy: false, branch: '', commit: '', commands: [], filetypes: [], depends: []}, copy(item))
+        var spec = extend({enabled: true, lazy: false, dev: false, branch: '', commit: '', commands: [], filetypes: [], depends: []}, copy(item))
         spec.repo = repo
-        if type(spec.enabled) != v:t_bool || type(spec.lazy) != v:t_bool || type(spec.branch) != v:t_string || type(spec.commit) != v:t_string
+        if type(spec.enabled) != v:t_bool || type(spec.lazy) != v:t_bool || type(spec.dev) != v:t_bool || type(spec.branch) != v:t_string || type(spec.commit) != v:t_string
             throw 'Invalid options for ' .. name
         endif
         if spec.branch != '' && (spec.commit != '' || spec.branch !~# '^[A-Za-z0-9_][A-Za-z0-9_./-]*$')
@@ -217,6 +220,7 @@ export def Reload()
     root = nextroot
     lockfile = nextlock
     initialized = true
+    devinfo = {}
     if get(g:, 'packview_worker', false)
         return
     endif
@@ -229,7 +233,8 @@ export def Reload()
             execute $'command! -nargs=* -bang -bar -range {cmd} call packview#Trigger("{name}", "{cmd}", <q-args>, <q-bang>, <range>, <line1>, <line2>, <q-mods>)'
             stubs[cmd] = name
         endfor
-        if !spec.lazy && empty(spec.commands) && empty(spec.filetypes) && Ready(name)
+        if !spec.lazy && empty(spec.commands) && empty(spec.filetypes) && (spec.dev || Ready(name))
+            # A broken dev folder reports an error instead of staying quiet.
             TryLoad(name, 'startup/config')
         endif
     endfor
@@ -240,7 +245,23 @@ export def Reload()
     Refresh()
 enddef
 
+# The working folder a dev plugin loads from, or '' without g:packview_dev_path.
+def DevDir(name: string): string
+    var base = get(g:, 'packview_dev_path', '')
+    return empty(base) ? '' : Path(Path(base) .. '/' .. name)
+enddef
+
+def DevError(name: string): string
+    var dir = DevDir(name)
+    return empty(dir) ? 'Set g:packview_dev_path to use dev for ' .. name
+        : 'Dev folder missing for ' .. name .. ': ' .. dir
+enddef
+
 def Ready(name: string): bool
+    if specs[name].dev
+        var dir = DevDir(name)
+        return !empty(dir) && isdirectory(dir)
+    endif
     var sha = Locked(name)
     return sha != '' && isdirectory(Package(name, sha) .. '/.git')
 enddef
@@ -266,7 +287,7 @@ export def Load(name: string, reason: string)
         return
     endif
     if !Ready(name)
-        throw 'Run :PackviewInstall for ' .. name
+        throw specs[name].dev ? DevError(name) : 'Run :PackviewInstall for ' .. name
     endif
     for dep in specs[name].depends
         Load(dep, 'dependency of ' .. name)
@@ -274,19 +295,58 @@ export def Load(name: string, reason: string)
     for cmd in specs[name].commands
         RemoveStub(cmd)
     endfor
-    var sha = Locked(name)
-    var base = Checkout(name, sha)->substitute('\\', '/', 'g')
+    var dir = specs[name].dev ? DevDir(name) : ''
+    var sha = empty(dir) ? Locked(name) : 'dev'
     var start = reltime()
-    active[name] = {commit: sha, repo: specs[name].repo, reason: reason, ms: 0.0}
+    active[name] = {commit: sha, repo: specs[name].repo, dir: dir, reason: reason, ms: 0.0}
     try
-        &packpath = escape(base, ',') .. ',' .. &packpath
-        execute 'packadd pv_' .. name
+        if empty(dir)
+            var base = Checkout(name, sha)->substitute('\\', '/', 'g')
+            &packpath = escape(base, ',') .. ',' .. &packpath
+            execute 'packadd pv_' .. name
+        else
+            AddDev(dir)
+        endif
         active[name].ms = reltimefloat(reltime(start)) * 1000
         Refresh()
     catch
         failures[name] = v:exception
         throw 'Loading ' .. name .. ' failed: ' .. v:exception
     endtry
+enddef
+
+# What :packadd does, for a plain folder that is not inside a package tree.
+def AddDev(dir: string)
+    var path = substitute(dir, '\\', '/', 'g')
+    &runtimepath = escape(path, ',') .. ',' .. &runtimepath
+    var after = isdirectory(path .. '/after')
+    if after
+        &runtimepath = &runtimepath .. ',' .. escape(path .. '/after', ',')
+    endif
+    for file in globpath(escape(path, ','), 'plugin/**/*.vim', false, true)
+        execute 'source ' .. fnameescape(file)
+    endfor
+    if after && v:vim_did_enter
+        SourceAfter(path)
+    elseif after
+        # Vim's own after/plugin pass may or may not still be ahead of us.
+        # Look again once startup is over and source only what it missed.
+        execute $'autocmd VimEnter * ++once call packview#SourceAfter({string(path)})'
+    endif
+    augroup filetypedetect
+        for file in globpath(escape(path, ','), 'ftdetect/*.vim', false, true)
+            execute 'source ' .. fnameescape(file)
+        endfor
+    augroup END
+enddef
+
+export def SourceAfter(path: string)
+    var done = mapnew(getscriptinfo(), (_, s) => resolve(s.name)->substitute('\\', '/', 'g'))
+    for file in globpath(escape(path, ','), 'after/plugin/**/*.vim', false, true)
+        if index(done, resolve(file)->substitute('\\', '/', 'g'), 0, has('win32') == 1) < 0
+            execute 'source ' .. fnameescape(file)
+        endif
+    endfor
 enddef
 
 export def OnFiletype(ft: string)
@@ -436,7 +496,8 @@ export def Sync(mode: string, selected: list<string>)
         var updated = ReadLocks(lockfile)
         for name in order
             var spec = specs[name]
-            if !spec.enabled || (!empty(selected) && index(selected, name) < 0)
+            # Dev plugins belong to the user: never touch them or their lock entry.
+            if !spec.enabled || spec.dev || (!empty(selected) && index(selected, name) < 0)
                 continue
             endif
             if get(g:, 'packview_worker', false)
@@ -475,6 +536,16 @@ export def Sync(mode: string, selected: list<string>)
         delete(guard, 'd')
     endtry
     Reload()
+    var notice = SkippedDev(selected)
+    if !empty(notice) && !get(g:, 'packview_worker', false)
+        echomsg 'Packview ' .. notice
+    endif
+enddef
+
+def SkippedDev(selected: list<string>): string
+    var names = filter(copy(order), (_, n) => specs[n].enabled && specs[n].dev
+        && (empty(selected) || index(selected, n) >= 0))
+    return empty(names) ? '' : 'skipped dev: ' .. join(names, ', ')
 enddef
 
 def Poll(timer: number)
@@ -497,6 +568,10 @@ def Finished(child: job, code: number)
         endif
         operation = 'Sync complete'
         Reload()
+        if !empty(skipped)
+            operation ..= ' · ' .. skipped
+            echomsg 'Packview ' .. skipped
+        endif
     catch
         operation = 'Sync error: ' .. v:exception
         echohl ErrorMsg
@@ -525,6 +600,7 @@ export def Run(mode: string, names: list<string>, bang: string)
     if !empty(config) && !filereadable(config)
         throw 'Create a plugin manifest at ' .. config
     endif
+    skipped = SkippedDev(names)
     result_file = tempname()
     progress_file = tempname()
     var env = {PACKVIEW_CONFIG: config, PACKVIEW_ROOT: root, PACKVIEW_LOCK: lockfile,
@@ -562,10 +638,13 @@ def ManagedStatus(): list<dict<any>>
         var loaded = get(active, name, {})
         var enabled = has_key(specs, name) && specs[name].enabled
         var sha = has_key(specs, name) ? Locked(name) : ''
+        var dev = has_key(specs, name) && specs[name].dev
+        var dir = dev ? DevDir(name) : ''
         var state = ''
         if has_key(failures, name)
             state = 'load error; restart'
-        elseif !empty(loaded) && (!enabled || sha !=# loaded.commit || specs[name].repo !=# loaded.repo)
+        elseif !empty(loaded) && (!enabled || dir !=# loaded.dir
+                || (!dev && sha !=# loaded.commit) || specs[name].repo !=# loaded.repo)
             state = 'restart required'
         elseif !enabled
             state = 'disabled'
@@ -582,8 +661,10 @@ def ManagedStatus(): list<dict<any>>
             if empty(why)
                 why = 'manual/dependency'
             endif
+        elseif state ==# 'missing' && dev
+            why = DevError(name)
         endif
-        add(rows, {name: name, state: state, enabled: enabled, locked: sha, loaded: get(loaded, 'commit', ''), reason: get(failures, name, why), ms: get(loaded, 'ms', 0.0)})
+        add(rows, {name: name, state: state, enabled: enabled, locked: sha, loaded: get(loaded, 'commit', ''), reason: get(failures, name, why), ms: get(loaded, 'ms', 0.0), dev: dir})
     endfor
     return rows
 enddef
@@ -622,6 +703,21 @@ def Span(lines: list<string>, marks: list<dict<any>>, value: string, tone: strin
     endif
 enddef
 
+def DevInfo(dir: string): string
+    if empty(getftype(dir .. '/.git'))
+        return ''
+    endif
+    try
+        # --no-optional-locks keeps status from rewriting the user's index.
+        var git = ['--no-optional-locks', '-C', dir]
+        var branch = Git(git + ['branch', '--show-current'])
+        var changed = !empty(Git(git + ['status', '--porcelain']))
+        return (empty(branch) ? 'detached' : branch) .. (changed ? ' (uncommitted changes)' : '')
+    catch
+        return ''
+    endtry
+enddef
+
 def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>)
     add(lines, '    ')
     var id = get(row, 'id', row.name)
@@ -634,6 +730,19 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>)
     endif
     if !empty(row.reason)
         Span(lines, marks, '   ' .. row.reason, 'Muted')
+    endif
+    var dev = get(row, 'dev', '')
+    if !empty(dev)
+        Span(lines, marks, '   dev', 'Warn')
+        if isdirectory(dev)
+            if !has_key(devinfo, dev)
+                devinfo[dev] = DevInfo(dev)
+            endif
+            Span(lines, marks, '   ' .. devinfo[dev], 'Muted')
+        endif
+        add(lines, '      ')
+        targets[string(len(lines))] = id
+        Span(lines, marks, dev, 'Accent')
     endif
     if get(expanded, id, false)
         var spec = get(specs, row.name, {})
@@ -767,6 +876,7 @@ export def Dashboard()
         Reload()
     endif
     discovered = Discovery.Scan(root, manager)
+    devinfo = {}
     var wins = panel > 0 ? win_findbuf(panel) : []
     if !empty(wins)
         win_gotoid(wins[0])
