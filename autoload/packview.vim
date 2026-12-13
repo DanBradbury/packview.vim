@@ -323,6 +323,7 @@ def Git(args: list<string>): string
     var out = tempname()
     var err = tempname()
     var job: job
+    var output: string
     try
         var git = has('win32') ? ['git', '-c', 'core.longpaths=true'] : ['git']
         job = job_start(git + args, {out_io: 'file', out_name: out, err_io: 'file', err_name: err, in_io: 'null', env: {GIT_TERMINAL_PROMPT: '0'}})
@@ -335,7 +336,7 @@ def Git(args: list<string>): string
         if job_info(job).exitval != 0
             throw 'Git ' .. args[0] .. ': ' .. join(readfile(err), ' ')
         endif
-        return join(readfile(out), "\n")
+        output = join(readfile(out), "\n")
     finally
         if job_status(job) ==# 'run'
             job_stop(job, 'kill')
@@ -343,6 +344,7 @@ def Git(args: list<string>): string
         delete(out)
         delete(err)
     endtry
+    return output
 enddef
 
 def InstallVersion(name: string, sha: string)
