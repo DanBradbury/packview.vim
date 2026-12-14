@@ -30,6 +30,7 @@ export def Scan(root: string, manager: string): list<dict<any>>
         seen[PathKey(row.path)] = true
     endfor
     var managed = PathKey(root .. '/versions') .. '/'
+    var dist = PathKey($VIMRUNTIME .. '/pack/dist')
     for kind in ['start', 'opt']
         for path in globpath(&packpath, 'pack/*/' .. kind .. '/*', true, true)
             var key = PathKey(path)
@@ -37,7 +38,11 @@ export def Scan(root: string, manager: string): list<dict<any>>
                 continue
             endif
             seen[key] = true
-            add(rows, External(fnamemodify(path, ':t'), path, 'native ' .. kind))
+            var row = External(fnamemodify(path, ':t'), path, 'native ' .. kind)
+            if PathKey(fnamemodify(path, ':h:h')) ==# dist
+                row.state = 'bundled'
+            endif
+            add(rows, row)
         endfor
     endfor
     return rows

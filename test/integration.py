@@ -62,14 +62,17 @@ def discovery(work):
     opener.parent.mkdir(parents=True)
     opener.write_text("function! dist#vim9#Open(url) abort\n"
                       "    let g:opened_repo = a:url\nendfunction\n", encoding="utf-8")
-    packages = work / "pack" / "vendor"
+    packages = work / "pack" / "dist"
+    runtime = work / "runtime"
+    (runtime / "pack" / "dist" / "opt" / "shared").mkdir(parents=True)
     (packages / "start" / "shared").mkdir(parents=True)
     optional = packages / "opt" / "shared"
     optional.mkdir(parents=True)
     git(optional, "init", "-qb", "main")
     version(optional, "command! TreeToggle let g:tree_toggled = 1")
     git(optional, "remote", "add", "origin", "https://github.com/fixture/shared.git")
-    run(work, """let &packpath = $PV_WORK . ',' . $PV_WORK
+    run(work, """let $VIMRUNTIME = $PV_WORK . '/runtime'
+let &packpath = $PV_WORK . ',' . $PV_WORK . ',' . $VIMRUNTIME
 let g:plugs = {'tree': {'uri': 'https://git::@github.com/fixture/tree.git',
     \\ 'dir': $PV_WORK . '/plugged/tree', 'on': 'TreeToggle', 'for': ['tree']},
     \\ 'built': {'uri': 'https://example.org/built.git', 'dir': $PV_WORK . '/plugged/built', 'do': 'make'}}
@@ -77,7 +80,16 @@ let g:vundle#bundles = [{'name': 'sample', 'uri': 'https://github.com/fixture/sa
     \\ 'rtpath': $PV_WORK . '/bundle/sample'}]
 Packview
 execute 'source ' . fnameescape($PV_WORK . '/autoload/dist/vim9.vim')
-call assert_equal(5, len(packview#Status()))
+call assert_equal(6, len(packview#Status()))
+call assert_equal(1, len(filter(packview#Status(), 'v:val.state ==# "bundled"')))
+call assert_true(search('Bundled with Vim  (1)') > 0)
+call assert_true(search('shared .*native opt', 'W') > 0)
+call packview#Row('details')
+call assert_match('runtime[/\\\\]pack[/\\\\]dist', getline(line('.') + 1))
+call assert_notmatch('Migrate', getline(line('.') + 2))
+call packview#Row('migrate')
+call assert_equal('[Packview]', bufname())
+call cursor(1, 1)
 call assert_equal(0, filereadable(g:packview_config))
 call assert_match('native start', join(getline(1, '$')))
 call assert_match('native opt', join(getline(1, '$')))
@@ -128,7 +140,7 @@ call cursor(1, 1)
 call search('sample')
 normal o
 call assert_equal('https://github.com/fixture/sample', g:opened_repo)
-call assert_equal(4, len(packview#Status()))""")
+call assert_equal(5, len(packview#Status()))""")
     sample = work / "sample"
     sample.mkdir()
     git(sample, "init", "-qb", "main")
@@ -164,6 +176,36 @@ def cleanup(work):
     run(work, "PackviewInstall!", vimrc=rc)
     version(repo, '" second revision')
     run(work, "PackviewUpdate! nginx.vim", vimrc=rc)
+    run(work, r"""Packview
+call search('^  Waiting ')
+normal A
+call search('\[x\] keep')
+call feedkeys("\<Space>", 'xt')
+normal d
+call assert_equal(['disabled', 'disabled', 'disabled', 'waiting'], map(packview#Status()[:3], 'v:val.state'))
+call search('^  Disabled ')
+normal A
+normal A
+call assert_equal(0, search('\[x\]', 'nw'))
+normal A
+call search('\[x\] third')
+call feedkeys("\<Space>", 'xt')
+let versions = g:packview_root . '/versions/'
+call feedkeys("xn\<CR>", 'xt')
+call assert_true(isdirectory(versions . 'nginx.vim'))
+call assert_true(search('\[x\] iptables', 'nw') > 0)
+call feedkeys("xy\<CR>", 'xt')
+call assert_false(isdirectory(versions . 'nginx.vim'))
+call assert_false(isdirectory(versions . 'iptables'))
+call assert_true(isdirectory(versions . 'third'))
+call assert_true(isdirectory(versions . 'keep'))
+call search('^  Disabled ')
+normal A
+normal d
+call assert_equal(['missing', 'missing', 'waiting', 'waiting'], map(packview#Status()[:3], 'v:val.state'))
+PackviewInstall!
+call writefile(['done'], $PV_WORK . '/bulk-verified')""", vimrc=rc)
+    assert (work / "bulk-verified").is_file()
     rc.write_text("let g:packview_plugins = " + json.dumps(entries[3:]).replace("true", "v:true"))
     run(work, r"""Packview
 let leftovers = filter(packview#Status(), 'v:val.state ==# "orphan"')
@@ -321,7 +363,7 @@ command! -nargs=* -bang -range Example let g:seen = [<q-args>, <bang>0, <line1>,
     specs = [dict(name="base", repo=base.as_posix(), filetypes=["sample"]),
              dict(name="tool", repo=tool.as_posix(), commands=["Example"], depends=["base"])]
     manifest.write_text(json.dumps(specs))
-    run(work, """call assert_equal('missing', packview#Status()[0].state)
+    run(work, r"""call assert_equal('missing', packview#Status()[0].state)
 PackviewInstall!
 call assert_equal('waiting', packview#Status()[1].state)
 call setline(1, ['one','two','three'])
@@ -338,17 +380,40 @@ call assert_equal('', &l:wincolor)
 call assert_true(!empty(prop_list(1)))
 call packview#Move(1)
 call assert_match('base', getline('.'))
+call feedkeys("\<Space>", 'xt')
+let base_row = getline(search('\[x\] base ', 'nw'))
+let tool_row = getline(search(' tool .*command Example', 'nw'))
+call assert_match('dependency of tool', base_row)
+call assert_match('command Example', tool_row)
+call assert_equal(match(base_row, 'base '), match(tool_row, 'tool '))
+call assert_equal(match(base_row, ' ms '), match(tool_row, ' ms '))
+call assert_equal(match(base_row, 'dependency of tool'), match(tool_row, 'command Example'))
+call feedkeys("\<Space>", 'xt')
 call assert_false(&l:cursorline)
-call packview#Activate()
+call assert_match('^<LeftMouse>.*Activate(v:false)', maparg('<LeftMouse>', 'n'))
+call packview#Activate(v:false)
+call assert_notmatch('Source', getline(line('.') + 1))
+call feedkeys("\<CR>", 'xt')
 call assert_match('Source', getline(line('.') + 1))
 call packview#Move(1)
 call assert_match('tool', getline('.'))
-call packview#Page('Profile')
+call assert_match('PackviewInstall', maparg('I', 'n'))
+call assert_match('PackviewUpdate', maparg('U', 'n'))
+call assert_match("Row('update')", maparg('u', 'n'))
+call assert_match('PackviewReload', maparg('E', 'n'))
+normal P
 call assert_match('slowest first', join(getline(1, '$')))
+for [button, shortcut, tone] in [['Install', 'I', 'PackviewKey'], ['Update', 'U', 'PackviewKey'], ['Profile', 'P', 'PackviewActiveKey']]
+    let button_line = search(button . ' (' . shortcut . ')', 'nw')
+    call assert_true(button_line > 0)
+    let key_col = match(getline(button_line), '(' . shortcut . ')') + 1
+    call assert_equal(1, len(filter(prop_list(button_line), 'v:val.col == key_col && v:val.length == 3 && v:val.type ==# tone')))
+endfor
 call packview#Page('Help')
 call assert_match('Keyboard', join(getline(1, '$')))
 call cursor(1, 1)
-call search('Plugins (1)', 'cW')
+call assert_equal(0, search('Plugins (1)', 'nw'))
+call assert_equal(1, search('Packview', 'cW'))
 call packview#Activate()
 call assert_match('Loaded  (2)', join(getline(1, '$')))
 call packview#Close()
@@ -374,6 +439,12 @@ try
     throw 'expected dependency check'
 catch /tool depends on disabled plugin base/
 endtry
+normal A
+normal d
+call assert_equal(['disabled', 'disabled'], map(packview#Status()[:1], 'v:val.state'))
+normal A
+normal d
+call assert_equal(['waiting', 'waiting'], map(packview#Status()[:1], 'v:val.state'))
 call search(' tool   ', 'w')
 normal d
 call assert_equal(0, exists(':Example'))

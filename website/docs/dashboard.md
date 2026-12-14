@@ -13,26 +13,31 @@ Install, update and restore run Git in a clean background Vim process. The dashb
 
 ## Navigate the dashboard
 
-Open `:Packview` in its own tab. Move with **j/k** and press **Enter** to expand a row with its source, revision, and dependencies. You can also click the toolbar with Vim mouse support enabled.
+Open `:Packview` in its own tab. Move with **j/k** or click a plugin row to place the cursor there. Press **Enter** to expand or collapse its details, including its source, revision, and dependencies. With Vim mouse support enabled, you can also click toolbar buttons to run their actions.
 
 | Key | Action |
 | --- | --- |
-| `i` | Install enabled plugins |
-| `U` / `u` | Update the selected plugin / all enabled plugins |
+| `I` | Install enabled plugins |
+| `U` / `u` | Update all enabled plugins / the selected plugin |
 | `R` | Restore locked revisions |
 | `L` | Load the selected plugin |
 | `o` | Open the selected repository on GitHub |
-| `e` / `r` | Edit configuration / reload evaluated declarations |
-| `p` / `1` | Open the load-time profile / return to the plugin list |
+| `Space` / `A` | Mark or unmark one managed plugin / all plugins in its section |
+| `d` | Disable or enable the marked plugins in the current section, or the current plugin if none are marked |
+| `x` | Review uninstalling the marked disabled plugins, the current disabled plugin, or an undeclared install |
+| `e` / `E` | Edit configuration / reload evaluated declarations |
+| `P` / `1` | Open the load-time profile / return to the plugin list |
 | `?` / `q` | Show the key guide / close the dashboard |
 
 The profile orders plugins by load time, slowest first. Each dependency has its own timing. Use `packview#Status()` to read these values from Vimscript.
 
-## Disable a plugin
+## Disable, enable or uninstall plugins
 
 In `:Packview`, put the cursor on a managed plugin and press **d** to disable it. Press **d** again to re-enable it. Packview remembers the choice in a `.disabled` file beside the lockfile (for example, `packview.lock.disabled`). A waiting plugin loses its command and filetype triggers immediately. An already-loaded plugin shows **Restart required** because its commands, mappings, timers and autocommands can remain active until Vim exits. On the next launch Packview skips it entirely.
 
-Disable enabled dependents first, and re-enable their dependencies first. If the declaration itself sets `enabled` to false, edit the declaration to enable it. For plugins in **Discovered**, use **m** to start adoption before managing them with **d**.
+In **Loaded**, **Waiting**, **Missing** or **Disabled**, press **Space** on individual rows or **A** anywhere in the section to select all. Press **A** again to clear a fully selected section. Press **d** to apply the change to the marked plugins in that section. You can disable a dependency and its dependents together. Packview checks the entire change before saving it. If a declaration sets `enabled` to false, edit the declaration to enable it.
+
+In **Disabled**, press **x** to review and confirm removal of the selected plugins’ installed revisions, including local changes. The declarations, disabled settings and locked revisions stay available. To reinstall, re-enable the plugins with **d** and press **I**.
 
 ## Clean up undeclared plugins
 

@@ -1,6 +1,6 @@
 # Adopt an existing setup
 
-Open `:Packview` with your usual vimrc. **Discovered** lists native `start` and `opt` packages on Vim's `packpath` and declarations from vim-plug or Vundle. Press **Enter** for the directory.
+Open `:Packview` with your usual vimrc. **Discovered** lists native `start` and `opt` packages you can adopt from Vim's `packpath`, along with declarations from vim-plug or Vundle. Packages in `$VIMRUNTIME/pack/dist` appear under **Bundled with Vim**. Press **Enter** on a row to see its directory.
 
 1. Press **Space** to mark the plugins you want, then **m** to review them together. For a single plugin, press **m** on its row.
 2. Review the generated vimrc block and the commit for each plugin. Packview reads the installed Git checkout's `HEAD`. For a ZIP installation, supply the source repository and the full commit you installed. Press **q** to cancel the review.

@@ -29,6 +29,9 @@ var progress_file = ''
 var result_file = ''
 var snapshot = ''
 var marked: dict<bool> = {}
+var managedMarks: dict<string> = {}
+var sectionLines: dict<string> = {}
+var sectionNames: dict<list<string>> = {}
 # Branch and dirty state of dev checkouts, cached between dashboard repaints.
 var devinfo: dict<string> = {}
 var skipped = ''
@@ -134,10 +137,10 @@ def ConfigPath(): string
 enddef
 
 export def Reload()
-    ApplyConfig('')
+    ApplyConfig([])
 enddef
 
-def ApplyConfig(toggle: string)
+def ApplyConfig(toggles: list<string>)
     var nextconfig = ConfigPath()
     var nextroot = Path(get(g:, 'packview_root', DefaultDir() .. '/packview-data'))
     var nextlock = Path(get(g:, 'packview_lock', empty(nextconfig) ? DefaultDir() .. '/packview.lock' : nextconfig .. '.lock'))
@@ -154,7 +157,7 @@ def ApplyConfig(toggle: string)
     var next: dict<dict<any>> = {}
     var disabledFile = nextlock .. '.disabled'
     var disabled: list<string> = getftype(disabledFile) == '' ? [] : ReadJson(disabledFile)
-    if !empty(toggle)
+    for toggle in toggles
         if !has_key(specs, toggle)
             throw 'Plugin is no longer declared: ' .. toggle
         endif
@@ -164,7 +167,7 @@ def ApplyConfig(toggle: string)
         elseif !specs[toggle].enabled && position >= 0
             remove(disabled, position)
         endif
-    endif
+    endfor
     var names: list<string> = []
     var owners: dict<string> = {}
     for item in raw
@@ -189,7 +192,7 @@ def ApplyConfig(toggle: string)
         if spec.branch != '' && (spec.commit != '' || spec.branch !~# '^[A-Za-z0-9_][A-Za-z0-9_./-]*$')
             throw 'Invalid or conflicting branch for ' .. name
         endif
-        if name ==# toggle && !spec.enabled
+        if index(toggles, name) >= 0 && !spec.enabled
             throw 'Enable ' .. name .. ' in your plugin declaration first'
         endif
         if index(disabled, name) >= 0
@@ -230,10 +233,12 @@ def ApplyConfig(toggle: string)
         Visit(name, next, visited)
     endfor
     var nextlocks = ReadLocks(nextlock)
-    if !empty(toggle)
-        if !has_key(next, toggle)
-            throw 'Plugin is no longer declared: ' .. toggle
-        endif
+    if !empty(toggles)
+        for toggle in toggles
+            if !has_key(next, toggle)
+                throw 'Plugin is no longer declared: ' .. toggle
+            endif
+        endfor
         var tmp = disabledFile .. '.new-' .. getpid()
         try
             if writefile([json_encode(sort(disabled))], tmp, 's') != 0 || rename(tmp, disabledFile) != 0
@@ -704,7 +709,7 @@ def ManagedStatus(): list<dict<any>>
     return rows
 enddef
 
-def OrphanPackages(name: string): list<string>
+def InstalledPackages(name: string): list<string>
     var packages: list<string> = []
     var base = root .. '/versions/' .. name
     if name !~# '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || getftype(base) !=# 'dir'
@@ -742,7 +747,7 @@ def Discover(): list<dict<any>>
         if index(inUse, tolower(name)) >= 0
             continue
         endif
-        var packages = OrphanPackages(name)
+        var packages = InstalledPackages(name)
         if !empty(packages)
             add(rows, {id: 'orphan/' .. name, name: name, path: versions .. '/' .. name,
                 packages: packages, state: 'orphan', reason: 'no longer declared', loaded: '', locked: '', ms: 0.0})
@@ -798,8 +803,26 @@ export def Clean(selected: string = '')
     Reload()
     var candidates = filter(copy(discovered), (_, row) => row.state ==# 'orphan'
         && (empty(selected) || row.id ==# selected))
+    Uninstall(candidates, [])
+enddef
+
+def DisabledInstalls(names: list<string>): list<dict<any>>
+    var candidates: list<dict<any>> = []
+    for name in names
+        if !has_key(specs, name) || specs[name].enabled || has_key(active, name) || has_key(failures, name)
+            throw 'Plugin is no longer safely disabled: ' .. name
+        endif
+        var packages = InstalledPackages(name)
+        if !empty(packages)
+            add(candidates, {name: name, packages: packages})
+        endif
+    endfor
+    return candidates
+enddef
+
+def Uninstall(candidates: list<dict<any>>, disabledNames: list<string>)
     if empty(candidates)
-        operation = 'No undeclared Packview installs to clean'
+        operation = empty(disabledNames) ? 'No undeclared Packview installs to clean' : 'No installed revisions for the selected plugins'
         Refresh()
         return
     endif
@@ -815,17 +838,19 @@ export def Clean(selected: string = '')
     var guard = LockGuard()
     try
         Reload()
-        for row in candidates
-            if index(discovered, row) < 0
-                throw 'Cleanup list changed. Review it again before uninstalling.'
-            endif
-        endfor
+        var current = empty(disabledNames)
+            ? filter(copy(candidates), (_, row) => index(discovered, row) >= 0)
+            : DisabledInstalls(disabledNames)
+        if current !=# candidates
+            throw 'Cleanup list changed. Review it again before uninstalling.'
+        endif
         for row in candidates
             for path in row.packages
                 RemoveCheckout(path)
             endfor
         endfor
         operation = 'Uninstalled ' .. join(mapnew(candidates, (_, row) => row.name), ', ')
+        filter(managedMarks, (name, _) => index(disabledNames, name) < 0)
     finally
         delete(guard, 'd')
         discovered = Discover()
@@ -837,19 +862,21 @@ export def Status(): list<dict<any>>
     return ManagedStatus() + Discover()
 enddef
 
-const menu = [['Plugins', '1'], ['Install', 'i'], ['Update', 'u'], ['Restore', 'R'], ['Clean', 'C'], ['Reload', 'r'], ['Profile', 'p'], ['Help', '?']]
+const menu = [['Install', 'I'], ['Update', 'U'], ['Restore', 'R'], ['Clean', 'C'], ['Reload', 'E'], ['Profile', 'P'], ['Help', '?']]
 
 def Palette()
     var basic = (has('win32') && !has('gui_running') && !&termguicolors) || str2nr(&t_Co) < 256
     execute 'highlight default PackviewBrand guifg=#171925 guibg=#ffa77d gui=bold ' .. (basic ? 'ctermfg=Black ctermbg=Yellow' : 'ctermfg=16 ctermbg=215') .. ' cterm=bold'
     execute 'highlight default PackviewChip guifg=#d4d9ef guibg=#35394f ' .. (basic ? 'ctermfg=White ctermbg=DarkBlue' : 'ctermfg=253 ctermbg=238')
     execute 'highlight default PackviewActive guifg=#18222a guibg=#8bd5ca gui=bold ' .. (basic ? 'ctermfg=Black ctermbg=Cyan' : 'ctermfg=16 ctermbg=116') .. ' cterm=bold'
+    execute 'highlight default PackviewKey guifg=#82d9ff guibg=#35394f ' .. (basic ? 'ctermfg=Cyan ctermbg=DarkBlue' : 'ctermfg=117 ctermbg=238')
+    execute 'highlight default PackviewActiveKey guifg=#194d66 guibg=#8bd5ca gui=bold ' .. (basic ? 'ctermfg=DarkBlue ctermbg=Cyan' : 'ctermfg=24 ctermbg=116') .. ' cterm=bold'
     highlight default PackviewHeader gui=bold cterm=bold
     highlight default link PackviewTeal Type
     highlight default link PackviewAccent Function
     highlight default link PackviewMuted Comment
     highlight default link PackviewWarn WarningMsg
-    for tone in ['Brand', 'Chip', 'Active', 'Header', 'Teal', 'Accent', 'Muted', 'Warn']
+    for tone in ['Brand', 'Chip', 'Key', 'Active', 'ActiveKey', 'Header', 'Teal', 'Accent', 'Muted', 'Warn']
         var name = 'Packview' .. tone
         if empty(prop_type_get(name, {bufnr: panel}))
             prop_type_add(name, {bufnr: panel, highlight: name})
@@ -882,29 +909,38 @@ def DevInfo(dir: string): string
     endtry
 enddef
 
-def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>)
-    add(lines, '    ')
+def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameWidth: number, timeWidth: number, reasonWidth: number)
     var id = get(row, 'id', row.name)
-    targets[string(len(lines))] = id
     var icon = row.state ==# 'loaded' ? '● ' : (row.state =~# 'error\|restart' ? '! ' : '○ ')
+    var checked = has_key(marked, id) || (view ==# 'Plugins' && get(managedMarks, id, '') ==# row.state)
+    add(lines, '    ')
+    targets[string(len(lines))] = id
     Span(lines, marks, icon, row.state =~# 'error\|restart\|missing' ? 'Warn' : 'Teal')
-    Span(lines, marks, (has_key(marked, id) ? '[x] ' : '') .. row.name, 'Header')
+    Span(lines, marks, checked ? '[x] ' : '    ', checked ? 'Header' : '')
+    Span(lines, marks, row.name, 'Header')
+    var col = strdisplaywidth(lines[-1]) + nameWidth - strdisplaywidth(row.name) + 3
     if !empty(row.loaded)
-        Span(lines, marks, printf('   %.2f ms', row.ms), 'Accent')
+        lines[-1] ..= repeat(' ', col - strdisplaywidth(lines[-1]))
+        Span(lines, marks, printf('%*.2f ms', timeWidth - 3, row.ms), 'Accent')
+    endif
+    if timeWidth > 0
+        col += timeWidth + 3
     endif
     if !empty(row.reason)
-        Span(lines, marks, '   ' .. row.reason, 'Muted')
+        lines[-1] ..= repeat(' ', col - strdisplaywidth(lines[-1]))
+        Span(lines, marks, row.reason, 'Muted')
     endif
     var dev = get(row, 'dev', '')
     if !empty(dev)
-        Span(lines, marks, '   dev', 'Warn')
+        lines[-1] ..= repeat(' ', col + (reasonWidth > 0 ? reasonWidth + 3 : 0) - strdisplaywidth(lines[-1]))
+        Span(lines, marks, 'dev', 'Warn')
         if isdirectory(dev)
             if !has_key(devinfo, dev)
                 devinfo[dev] = DevInfo(dev)
             endif
             Span(lines, marks, '   ' .. devinfo[dev], 'Muted')
         endif
-        add(lines, '      ')
+        add(lines, '          ')
         targets[string(len(lines))] = id
         Span(lines, marks, dev, 'Accent')
     endif
@@ -915,12 +951,14 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>)
             ['Depends', join(get(spec, 'depends', []), ', ')]]
         if row.state ==# 'orphan'
             info = [['Path', row.path], ['Cleanup', 'Press x to uninstall all installed revisions']]
+        elseif row.state ==# 'bundled'
+            info = [['Path', row.path]]
         elseif has_key(row, 'path')
             info = [['Path', row.path], ['Migrate', empty(config) ? 'Space to select, m to review adoption' : 'Press m to review a manifest entry']]
         endif
         for field in info
             if !empty(field[1])
-                add(lines, '      ')
+                add(lines, '          ')
                 targets[string(len(lines))] = id
                 Span(lines, marks, printf('%-9s', field[0]), 'Muted')
                 Span(lines, marks, field[1], 'Accent')
@@ -944,18 +982,32 @@ def Refresh()
         var lines = ['  ']
         var marks: list<dict<any>> = []
         targets = {}
+        sectionLines = {}
+        sectionNames = {}
+        for row in rows
+            if has_key(managedMarks, row.name) && !has_key(row, 'id') && managedMarks[row.name] !=# row.state
+                remove(managedMarks, row.name)
+            endif
+        endfor
+        filter(managedMarks, (name, _) => has_key(specs, name))
         buttons = []
+        var brandCol = strlen(lines[-1]) + 1
         Span(lines, marks, ' Packview ', 'Brand')
+        add(buttons, {lnum: len(lines), col: brandCol, endcol: strlen(lines[-1]) + 1, action: 'Plugins'})
         for [label, key] in menu
-            var chip = $' {label} ({key}) '
-            if strdisplaywidth(lines[-1] .. chip) + 2 > width
+            var caption = $' {label} '
+            var shortcut = $'({key})'
+            if strdisplaywidth(lines[-1] .. caption .. shortcut) + 3 > width
                 add(lines, '  ')
             else
                 lines[-1] ..= ' '
             endif
             var col = strlen(lines[-1]) + 1
-            add(buttons, {lnum: len(lines), col: col, endcol: col + strlen(chip), action: label})
-            Span(lines, marks, chip, label ==# view ? 'Active' : 'Chip')
+            var tone = label ==# view ? 'Active' : 'Chip'
+            Span(lines, marks, caption, tone)
+            Span(lines, marks, shortcut, label ==# view ? 'ActiveKey' : 'Key')
+            Span(lines, marks, ' ', tone)
+            add(buttons, {lnum: len(lines), col: col, endcol: strlen(lines[-1]) + 1, action: label})
         endfor
         add(lines, '')
         add(lines, '  ')
@@ -970,9 +1022,11 @@ def Refresh()
             add(lines, '  ')
             Span(lines, marks, 'Keyboard', 'Header')
             for item in [['j / k', 'Select next / previous plugin'], ['Enter', 'Expand plugin or activate toolbar button'],
-                    [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / U', 'Load / update selected plugin'], ['i / u / R', 'Install / update all / restore locked revisions'],
-                    ['o', 'Open selected plugin on GitHub'], ['d', 'Disable / re-enable selected managed plugin'], ['x / C', 'Uninstall selected / all undeclared Packview plugins'],
-                    ['r / e', 'Reload / edit configuration'], ['1 / p / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
+                    [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / u', 'Load / update selected plugin'], ['I / U / R', 'Install / update all / restore locked revisions'],
+                    ['Space / A', 'Mark one managed plugin / all in its section'],
+                    ['o', 'Open selected plugin on GitHub'], ['d', 'Disable / enable marked plugins or current row'],
+                    ['x', 'Uninstall marked disabled plugins or current disabled / undeclared install'], ['C', 'Uninstall all undeclared Packview installs'],
+                    ['E / e', 'Reload / edit configuration'], ['1 / P / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
                 add(lines, '    ')
                 Span(lines, marks, printf('%-12s', item[0]), 'Accent')
                 Span(lines, marks, item[1], 'Header')
@@ -981,7 +1035,8 @@ def Refresh()
             var sections: list<list<string>> = [['Load errors', 'load error; restart'], ['Restart required', 'restart required'],
                 ['Missing', 'missing'], ['Loaded', 'loaded'], ['Waiting', 'waiting'], ['Disabled', 'disabled'],
                 ['Discovered · undeclared Packview installs · x to uninstall', 'orphan'],
-                [empty(config) ? 'Discovered · Space to select, m to adopt' : 'Discovered · m to migrate', 'discovered']]
+                [empty(config) ? 'Discovered · Space to select, m to adopt' : 'Discovered · m to migrate', 'discovered'],
+                ['Bundled with Vim', 'bundled']]
             if view ==# 'Profile'
                 sections = [['Load time · slowest first', 'profile']]
                 sort(loaded, (a, b) => a.ms == b.ms ? 0 : (a.ms > b.ms ? -1 : 1))
@@ -995,15 +1050,29 @@ def Refresh()
                 add(lines, '  ')
                 Span(lines, marks, label, 'Header')
                 Span(lines, marks, $'  ({len(group)})', 'Muted')
+                var selectable = index(['loaded', 'waiting', 'missing', 'disabled'], state) >= 0
+                var header = len(lines)
+                if selectable
+                    sectionNames[state] = mapnew(group, (_, row) => row.name)
+                    Span(lines, marks, ' · Space to select, A for all, ' .. (state ==# 'disabled' ? 'd to enable, x to uninstall' : 'd to disable'), 'Muted')
+                endif
+                var nameWidth = max(mapnew(group, (_, row) => strdisplaywidth(row.name)))
+                var timeWidth = max(mapnew(group, (_, row) => empty(row.loaded) ? 0 : strlen(printf('%.2f ms', row.ms))))
+                var reasonWidth = max(mapnew(group, (_, row) => strdisplaywidth(row.reason)))
                 for row in group
-                    PluginRow(lines, marks, row)
+                    PluginRow(lines, marks, row, nameWidth, timeWidth, reasonWidth)
                     if state ==# 'profile' && width >= 64 && loaded[0].ms > 0
                         var cells = max([1, float2nr(12 * row.ms / loaded[0].ms)])
-                        add(lines, '      ')
+                        add(lines, '          ')
                         targets[string(len(lines))] = row.name
                         Span(lines, marks, repeat('━', cells), 'Teal')
                     endif
                 endfor
+                if selectable
+                    for lnum in range(header, len(lines))
+                        sectionLines[string(lnum)] = state
+                    endfor
+                endif
             endfor
             if empty(rows) || (view ==# 'Profile' && empty(loaded))
                 add(lines, '')
@@ -1055,6 +1124,7 @@ export def Dashboard()
         targets = {}
         expanded = {}
         marked = {}
+        managedMarks = {}
         setlocal buftype=nofile bufhidden=wipe nobuflisted noswapfile wrap linebreak breakindent
         setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nolist nospell
         # Terminal scrolling clears newly exposed cells with the Normal background.
@@ -1066,24 +1136,25 @@ export def Dashboard()
         nnoremap <silent><buffer> q <Cmd>call packview#Close()<CR>
         nnoremap <silent><buffer> <Esc> <Cmd>call packview#Close()<CR>
         nnoremap <silent><buffer> <CR> <Cmd>call packview#Activate()<CR>
-        nnoremap <silent><buffer> <LeftMouse> <LeftMouse><Cmd>call packview#Activate()<CR>
+        nnoremap <silent><buffer> <LeftMouse> <LeftMouse><Cmd>call packview#Activate(v:false)<CR>
         nnoremap <silent><buffer> j <Cmd>call packview#Move(1)<CR>
         nnoremap <silent><buffer> k <Cmd>call packview#Move(-1)<CR>
         nnoremap <silent><buffer> <Space> <Cmd>call packview#Row('mark')<CR>
+        nnoremap <silent><buffer> A <Cmd>call packview#Row('markAll')<CR>
         nnoremap <silent><buffer> m <Cmd>call packview#Row('migrate')<CR>
         nnoremap <silent><buffer> o <Cmd>call packview#Row('open')<CR>
         nnoremap <silent><buffer> L <Cmd>call packview#Row('load')<CR>
         nnoremap <silent><buffer> d <Cmd>call packview#Row('toggle')<CR>
         nnoremap <silent><buffer> C <Cmd>call packview#Clean()<CR>
         nnoremap <silent><buffer> x <Cmd>call packview#Row('clean')<CR>
-        nnoremap <silent><buffer> U <Cmd>call packview#Row('update')<CR>
+        nnoremap <silent><buffer> u <Cmd>call packview#Row('update')<CR>
         nnoremap <silent><buffer> e <Cmd>call packview#Edit()<CR>
-        nnoremap <silent><buffer> r <Cmd>PackviewReload<CR>
-        nnoremap <silent><buffer> i <Cmd>PackviewInstall<CR>
-        nnoremap <silent><buffer> u <Cmd>PackviewUpdate<CR>
+        nnoremap <silent><buffer> E <Cmd>PackviewReload<CR>
+        nnoremap <silent><buffer> I <Cmd>PackviewInstall<CR>
+        nnoremap <silent><buffer> U <Cmd>PackviewUpdate<CR>
         nnoremap <silent><buffer> R <Cmd>PackviewRestore<CR>
         nnoremap <silent><buffer> 1 <Cmd>call packview#Page('Plugins')<CR>
-        nnoremap <silent><buffer> p <Cmd>call packview#Page('Profile')<CR>
+        nnoremap <silent><buffer> P <Cmd>call packview#Page('Profile')<CR>
         nnoremap <silent><buffer> ? <Cmd>call packview#Page('Help')<CR>
         augroup packview_dashboard
             autocmd!
@@ -1129,7 +1200,7 @@ export def Move(step: number)
     endwhile
 enddef
 
-export def Activate()
+export def Activate(toggle_details: bool = true)
     for button in buttons
         if line('.') == button.lnum && col('.') >= button.col && col('.') < button.endcol
             if index(['Plugins', 'Profile', 'Help'], button.action) >= 0
@@ -1144,7 +1215,9 @@ export def Activate()
             return
         endif
     endfor
-    Row('details')
+    if toggle_details
+        Row('details')
+    endif
 enddef
 
 def OpenRepository(name: string)
@@ -1180,6 +1253,61 @@ enddef
 
 export def Row(action: string)
     var name = get(targets, string(line('.')), '')
+    var section = get(sectionLines, string(line('.')), '')
+    var selection: list<string> = []
+    if !empty(section)
+        var group = sectionNames[section]
+        selection = filter(copy(group), (_, n) => has_key(managedMarks, n))
+        if action ==# 'markAll' || (action ==# 'mark' && empty(name))
+            if len(selection) == len(group)
+                filter(managedMarks, (_, state) => state !=# section)
+            else
+                for item in group
+                    managedMarks[item] = section
+                endfor
+            endif
+            Refresh()
+            return
+        elseif action ==# 'mark'
+            if has_key(managedMarks, name)
+                remove(managedMarks, name)
+            else
+                managedMarks[name] = section
+            endif
+            Refresh()
+            return
+        endif
+        if empty(selection) && !empty(name)
+            selection = [name]
+        endif
+        if !empty(selection) && action ==# 'clean' && section ==# 'disabled'
+            Reload()
+            Uninstall(DisabledInstalls(selection), selection)
+            return
+        endif
+    endif
+    if action ==# 'markAll'
+        return
+    endif
+    if action ==# 'toggle' && (!empty(selection) || has_key(specs, name))
+        if empty(selection)
+            selection = [name]
+        endif
+        var enabling = !specs[selection[0]].enabled
+        var guard = LockGuard()
+        try
+            ApplyConfig(selection)
+            filter(managedMarks, (n, _) => index(selection, n) < 0)
+            operation = (enabling ? 'Re-enabled ' : 'Disabled ') .. join(selection, ', ')
+            if !enabling && !empty(filter(copy(selection), (_, n) => has_key(active, n)))
+                operation ..= ' (restart Vim to stop loaded plugins)'
+            endif
+        finally
+            delete(guard, 'd')
+        endtry
+        Refresh()
+        return
+    endif
     if empty(name)
         return
     endif
@@ -1188,7 +1316,7 @@ export def Row(action: string)
         return
     endif
     if action ==# 'clean' && stridx(name, 'orphan/') != 0
-        echo 'Select an undeclared Packview installation to uninstall'
+        echo 'Select a disabled plugin or an undeclared Packview installation to uninstall'
         return
     endif
     if action ==# 'migrate' && empty(config) && !empty(marked)
@@ -1204,6 +1332,8 @@ export def Row(action: string)
                     else
                         echo 'Press x to uninstall this undeclared plugin'
                     endif
+                elseif row.state ==# 'bundled'
+                    echo 'This package ships with Vim'
                 elseif action ==# 'mark' && empty(config)
                     if has_key(marked, name)
                         remove(marked, name)
@@ -1227,16 +1357,7 @@ export def Row(action: string)
     if action ==# 'load'
         Load(name, 'dashboard')
     elseif action ==# 'toggle'
-        var guard = LockGuard()
-        try
-            ApplyConfig(name)
-            operation = specs[name].enabled ? 'Re-enabled ' .. name : 'Disabled ' .. name
-            if !specs[name].enabled && has_key(active, name)
-                operation ..= ' (restart Vim to stop the loaded plugin)'
-            endif
-        finally
-            delete(guard, 'd')
-        endtry
+        echo 'Select a declared plugin to toggle'
     elseif action ==# 'update'
         Run('update', [name], '')
     else
