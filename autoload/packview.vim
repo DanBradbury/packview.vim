@@ -1159,17 +1159,26 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameW
         if type(commits) != v:t_list
             Span(lines, marks, '   update check failed', 'Warn')
         else
-            Span(lines, marks, '   updates available', 'Active')
+            lines[-1] ..= '   '
+            Span(lines, marks, 'updates available', 'Active')
             if empty(commits)
                 Span(lines, marks, ' (commit history unavailable)', 'Muted')
             endif
+            var preview: list<dict<string>> = []
+            var ageCol = 0
             for commit in commits[: 4]
                 var fields = split(commit, "\t", true)
+                var subject = '  ' .. join(fields[2 :], ' ')
+                ageCol = max([ageCol, strdisplaywidth(fields[0] .. subject) + 3])
+                add(preview, {hash: fields[0], subject: subject, age: fields[1]})
+            endfor
+            for entry in preview
                 add(lines, '          ')
                 targets[string(len(lines))] = id
-                Span(lines, marks, fields[0], 'Accent')
-                Span(lines, marks, '  ' .. join(fields[2 :], ' '), 'Header')
-                Span(lines, marks, ' (' .. fields[1] .. ')', 'Muted')
+                Span(lines, marks, entry.hash, 'Accent')
+                Span(lines, marks, entry.subject, 'Header')
+                lines[-1] ..= repeat(' ', ageCol - strdisplaywidth(entry.hash .. entry.subject))
+                Span(lines, marks, '(' .. entry.age .. ')', 'Muted')
             endfor
             if len(commits) > 5
                 add(lines, '          ')

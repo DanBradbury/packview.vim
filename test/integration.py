@@ -500,6 +500,7 @@ call assert_equal(0, search('base .*update check failed', 'nw'))
 call assert_equal(0, search('All plugins up-to-date', 'nw'))
 """, project=probe)
     assert len(list(work.glob("started-*"))) == 2
+    git(tool, "commit", "--allow-empty", "-qm", "longer commit subject")
     new = version(tool, impl + "\nlet g:new_version = 1")
     before = lock.read_bytes()
     run(work, f"""Packview
@@ -510,7 +511,14 @@ endwhile
 call assert_true(search('tool .*updates available', 'nw') > 0)
 call assert_equal(0, search('All plugins up-to-date', 'nw'))
 call assert_equal(1, len(filter(getline(1, '$'), {{_, l -> l =~ 'updates available'}})))
-call assert_true(search('{new[:7]}.*fixture (.*ago)', 'w') > 0)
+let badge = search('tool .*updates available', 'nw')
+let active = filter(prop_list(badge), 'v:val.type ==# "PackviewActive"')[0]
+call assert_equal('updates available', strpart(getline(badge), active.col - 1, active.length))
+call assert_true(search('{new[:7]}.*fixture  *(.*ago)', 'w') > 0)
+let first = getline('.')
+let second = getline(line('.') + 1)
+call assert_match('longer commit subject   (.*ago)', second)
+call assert_equal(strdisplaywidth(matchstr(first, '^[^(]*')), strdisplaywidth(matchstr(second, '^[^(]*')))
 normal u
 let started = reltime()
 while !search('Sync complete', 'nw') && reltimefloat(reltime(started)) < 15
