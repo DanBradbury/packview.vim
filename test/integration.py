@@ -678,8 +678,16 @@ call assert_match('skipped dev: tool', execute('messages'))
 PackviewRestore!
 PackviewInstall!
 Packview
-call assert_match('dev   main (uncommitted changes)', join(getline(1, '$'), "\\n"))
-call assert_match('checkouts.tool', join(getline(1, '$'), "\\n"))
+call assert_true(search('tool .* ms   startup/config   dev   main   modified$', 'w') > 0)
+call assert_equal(0, search('checkouts.tool', 'nw'))
+call packview#Activate()
+call assert_match('Source .*tool', getline(line('.') + 1))
+call assert_match('Folder .*checkouts.tool', getline(line('.') + 3))
+call assert_match('Locked .* (inactive)', getline(line('.') + 5))
+call packview#Activate()
+call packview#Page('Profile')
+call assert_true(search('tool .* ms   startup/config   dev   main   modified$', 'nw') > 0)
+call assert_equal(0, search('checkouts.tool', 'nw'))
 close
 let entries = json_decode(join(readfile(g:packview_config)))
 unlet entries[0].dev
@@ -738,6 +746,36 @@ call writefile(["let g:loaded_from = 'working'"], plugin)""")
                        env=dict(os.environ, PV_PROJECT=PROJECT.as_posix(), PV_WORK=work.as_posix(),
                                 PV_RESULT=result.as_posix()), check=True, timeout=30)
         assert result.read_text().splitlines() == ["working", "1"]
+    # Clean and modified checkouts share status and timing columns.
+    other = checkout.parent / "companion"
+    other.mkdir()
+    git(other, "init", "-qb", "feature/very-long-branch-name")
+    version(other, "let g:companion = 1")
+    manifest.write_text(json.dumps([dict(entry, dev=True), dict(repo=other.as_posix(), dev=True)]))
+    run(work, dev_path + """set columns=120
+Packview
+let dirty = getline(search('tool .*dev .*modified', 'w'))
+let clean = getline(search('companion .*dev .*clean', 'w'))
+call assert_match('feature/very-long-b…', clean)
+call assert_equal(strdisplaywidth(split(dirty, 'modified')[0]), strdisplaywidth(split(clean, 'clean')[0]))
+call assert_equal(match(dirty, ' ms '), match(clean, ' ms '))
+call packview#Activate()
+call assert_match('Branch .*feature/very-long-branch-name', getline(line('.') + 4))
+close""")
+    # Mixed rows use the same marker, timing and trigger columns in both views.
+    manifest.write_text(json.dumps([entry, dict(repo=other.as_posix(), dev=True)]))
+    run(work, dev_path + """set columns=80
+Packview
+for page in ['Plugins', 'Profile']
+    call packview#Page(page)
+    let regular = getline(search('tool .* ms   startup/config$', 'w'))
+    let local = getline(search('companion .* ms   startup/config   dev   clean$', 'w'))
+    call assert_match('● .*tool', regular)
+    call assert_match('● .*companion', local)
+    call assert_equal(match(regular, ' ms '), match(local, ' ms '))
+    call assert_equal(match(regular, 'startup/config'), match(local, 'startup/config'))
+endfor
+close""")
     # A missing folder is an error, not a silent fallback to the installed copy.
     manifest.write_text(json.dumps([dict(entry, dev=True)]))
     run(work, """let g:packview_dev_path = $PV_WORK . '/nowhere'

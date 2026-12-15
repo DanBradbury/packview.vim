@@ -33,7 +33,7 @@ var managedMarks: dict<string> = {}
 var sectionLines: dict<string> = {}
 var sectionNames: dict<list<string>> = {}
 # Branch and dirty state of dev checkouts, cached between dashboard repaints.
-var devinfo: dict<string> = {}
+var devinfo: dict<dict<any>> = {}
 var skipped = ''
 var checkWorkers: list<job> = []
 var checkGeneration = 0
@@ -1079,24 +1079,50 @@ def Span(lines: list<string>, marks: list<dict<any>>, value: string, tone: strin
     endif
 enddef
 
-def DevInfo(dir: string): string
+def DevInfo(dir: string): dict<any>
     if empty(getftype(dir .. '/.git'))
-        return ''
+        return {}
     endif
     try
         # --no-optional-locks keeps status from rewriting the user's index.
         var git = ['--no-optional-locks', '-C', dir]
         var branch = Git(git + ['branch', '--show-current'])
         var changed = !empty(Git(git + ['status', '--porcelain']))
-        return (empty(branch) ? 'detached' : branch) .. (changed ? ' (uncommitted changes)' : '')
+        if empty(branch)
+            branch = 'detached'
+        endif
+        var label = branch
+        if strdisplaywidth(branch) > 20
+            label = strcharpart(branch, 0, 19)
+            while strdisplaywidth(label .. '…') > 20
+                label = strcharpart(label, 0, strchars(label) - 1)
+            endwhile
+            label ..= '…'
+        endif
+        return {branch: branch, label: label, changed: changed}
     catch
-        return ''
+        return {}
     endtry
 enddef
 
-def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameWidth: number, timeWidth: number, reasonWidth: number)
+def DevBranchWidth(group: list<dict<any>>): number
+    var width = 0
+    for row in group
+        var dir = get(row, 'dev', '')
+        if !empty(dir)
+            if !has_key(devinfo, dir)
+                devinfo[dir] = DevInfo(dir)
+            endif
+            width = max([width, strdisplaywidth(get(devinfo[dir], 'label', ''))])
+        endif
+    endfor
+    return width
+enddef
+
+def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameWidth: number, timeWidth: number, devCol: number, branchWidth: number)
     var id = get(row, 'id', row.name)
     var icon = row.state ==# 'loaded' ? '● ' : (row.state =~# 'error\|restart' ? '! ' : '○ ')
+    var dev = get(row, 'dev', '')
     var checked = has_key(marked, id) || (view ==# 'Plugins' && get(managedMarks, id, '') ==# row.state)
     add(lines, '    ')
     targets[string(len(lines))] = id
@@ -1115,19 +1141,18 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameW
         lines[-1] ..= repeat(' ', col - strdisplaywidth(lines[-1]))
         Span(lines, marks, row.reason, 'Muted')
     endif
-    var dev = get(row, 'dev', '')
+    var git = get(devinfo, dev, {})
     if !empty(dev)
-        lines[-1] ..= repeat(' ', col + (reasonWidth > 0 ? reasonWidth + 3 : 0) - strdisplaywidth(lines[-1]))
-        Span(lines, marks, 'dev', 'Warn')
-        if isdirectory(dev)
-            if !has_key(devinfo, dev)
-                devinfo[dev] = DevInfo(dev)
+        lines[-1] ..= repeat(' ', max([3, devCol - strdisplaywidth(lines[-1])]))
+        Span(lines, marks, 'dev', 'Teal')
+        if !empty(git)
+            lines[-1] ..= '   '
+            if branchWidth > 0
+                Span(lines, marks, git.label, '')
+                lines[-1] ..= repeat(' ', branchWidth - strdisplaywidth(git.label) + 3)
             endif
-            Span(lines, marks, '   ' .. devinfo[dev], 'Muted')
+            Span(lines, marks, git.changed ? 'modified' : 'clean', git.changed ? 'Warn' : 'Muted')
         endif
-        add(lines, '          ')
-        targets[string(len(lines))] = id
-        Span(lines, marks, dev, 'Accent')
     endif
     if view ==# 'Plugins' && !has_key(row, 'id') && has_key(previews, id) && has_key(specs, id) && Ready(id)
         var commits = previews[id]
@@ -1158,7 +1183,13 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameW
         var info = [['Source', get(spec, 'repo', get(get(active, row.name, {}), 'repo', ''))],
             ['State', row.state], ['Loaded', row.loaded], ['Locked', row.locked],
             ['Depends', join(get(spec, 'depends', []), ', ')]]
-        if row.state ==# 'orphan'
+        if !empty(dev) && row.state ==# 'loaded'
+            info = [['Source', spec.repo], ['State', row.state], ['Folder', dev],
+                ['Branch', get(git, 'branch', '')], ['Locked', empty(row.locked) ? '' : row.locked[: 7] .. ' (inactive)'],
+                ['Depends', join(spec.depends, ', ')]]
+        elseif !empty(dev)
+            insert(info, ['Folder', dev])
+        elseif row.state ==# 'orphan'
             info = [['Path', row.path], ['Cleanup', 'Press x to uninstall all installed revisions']]
         elseif row.state ==# 'bundled'
             info = [['Path', row.path]]
@@ -1273,9 +1304,15 @@ def Refresh()
                 endif
                 var nameWidth = max(mapnew(group, (_, row) => strdisplaywidth(row.name)))
                 var timeWidth = max(mapnew(group, (_, row) => empty(row.loaded) ? 0 : strlen(printf('%.2f ms', row.ms))))
-                var reasonWidth = max(mapnew(group, (_, row) => strdisplaywidth(row.reason)))
+                var branchWidth = DevBranchWidth(group)
+                var reasonWidth = max(mapnew(group, (_, row) => empty(get(row, 'dev', '')) ? 0 : strdisplaywidth(row.reason)))
+                var devCol = 10 + nameWidth + 3 + (timeWidth > 0 ? timeWidth + 3 : 0) + (reasonWidth > 0 ? reasonWidth + 3 : 0)
+                # Keep the status visible when the branch only fits in details.
+                if devCol + strlen('dev   ') + branchWidth + strlen('   modified') > width
+                    branchWidth = 0
+                endif
                 for row in group
-                    PluginRow(lines, marks, row, nameWidth, timeWidth, reasonWidth)
+                    PluginRow(lines, marks, row, nameWidth, timeWidth, devCol, branchWidth)
                     if state ==# 'profile' && width >= 64 && loaded[0].ms > 0
                         var cells = max([1, float2nr(12 * row.ms / loaded[0].ms)])
                         add(lines, '          ')
