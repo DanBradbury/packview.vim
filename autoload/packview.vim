@@ -141,8 +141,18 @@ def ConfigPath(): string
     return exists('g:packview_config') || filereadable(legacy) ? legacy : ''
 enddef
 
-export def Reload()
-    ApplyConfig([])
+export def CompletePlugin(lead: string, line: string, pos: number): list<string>
+    return filter(copy(order), (_, n) => specs[n].enabled && stridx(n, lead) == 0)
+enddef
+
+export def Reload(name: string = '')
+    if empty(name)
+        ApplyConfig([])
+    elseif !has_key(active, name)
+        Load(name, 'manual')
+    else
+        ReloadPlugin(name)
+    endif
 enddef
 
 def ApplyConfig(toggles: list<string>)
@@ -328,6 +338,9 @@ export def Load(name: string, reason: string)
         throw 'Plugin absent or disabled: ' .. name
     endif
     if has_key(failures, name)
+        if active[name].reason ==# 'reload'
+            throw 'Retry :PackviewReload ' .. name .. ' after fixing: ' .. failures[name]
+        endif
         throw 'Restart after load error: ' .. failures[name]
     endif
     if has_key(active, name)
@@ -345,7 +358,7 @@ export def Load(name: string, reason: string)
     var dir = specs[name].dev ? DevDir(name) : ''
     var sha = empty(dir) ? Locked(name) : 'dev'
     var start = reltime()
-    active[name] = {commit: sha, repo: specs[name].repo, dir: dir, reason: reason, ms: 0.0}
+    active[name] = {commit: sha, repo: specs[name].repo, dir: dir, reason: reason, ms: 0.0, busy: true}
     try
         if empty(dir)
             var base = Checkout(name, sha)->substitute('\\', '/', 'g')
@@ -359,7 +372,61 @@ export def Load(name: string, reason: string)
     catch
         failures[name] = v:exception
         throw 'Loading ' .. name .. ' failed: ' .. v:exception
+    finally
+        active[name].busy = false
     endtry
+enddef
+
+def ReloadPlugin(name: string)
+    var loaded = active[name]
+    if !has_key(specs, name) || !specs[name].enabled
+        throw 'Plugin absent or disabled: ' .. name
+    endif
+    if loaded.busy
+        throw 'Already loading ' .. name
+    endif
+    if has_key(failures, name) && loaded.reason !=# 'reload'
+        throw 'Restart after load error: ' .. failures[name]
+    endif
+    if !Current(name, loaded)
+        throw 'Restart Vim to switch checkout for ' .. name
+    endif
+    if !Ready(name)
+        throw specs[name].dev ? DevError(name) : 'Run :PackviewInstall for ' .. name
+    endif
+    var dir = specs[name].dev ? loaded.dir : Package(name, loaded.commit)
+    var path = substitute(dir, '\\', '/', 'g')
+    var start = reltime()
+    loaded.busy = true
+    loaded.reason = 'reload'
+    try
+        # Re-source only autoload modules Vim has already used.
+        var prefix = resolve(path .. '/autoload')->substitute('\\', '/', 'g') .. '/'
+        for script in getscriptinfo()
+            var file = resolve(script.name)->substitute('\\', '/', 'g')
+            if file =~# '\.vim$' && stridx(file, prefix) == 0 && filereadable(file)
+                execute 'source ' .. fnameescape(file)
+            endif
+        endfor
+        SourcePlugins(path)
+        SourcePlugins(path .. '/after')
+        if has_key(failures, name)
+            remove(failures, name)
+        endif
+    catch
+        failures[name] = v:exception
+        throw 'Reloading ' .. name .. ' failed: ' .. v:exception
+    finally
+        loaded.busy = false
+        loaded.ms = reltimefloat(reltime(start)) * 1000
+        Refresh()
+    endtry
+enddef
+
+def SourcePlugins(path: string)
+    for file in globpath(escape(path, ','), 'plugin/**/*.vim', false, true)
+        execute 'source ' .. fnameescape(file)
+    endfor
 enddef
 
 # What :packadd does, for a plain folder that is not inside a package tree.
@@ -370,9 +437,7 @@ def AddDev(dir: string)
     if after
         &runtimepath = &runtimepath .. ',' .. escape(path .. '/after', ',')
     endif
-    for file in globpath(escape(path, ','), 'plugin/**/*.vim', false, true)
-        execute 'source ' .. fnameescape(file)
-    endfor
+    SourcePlugins(path)
     if after && v:vim_did_enter
         SourceAfter(path)
     elseif after
@@ -786,6 +851,13 @@ export def Run(mode: string, names: list<string>, bang: string)
     Refresh()
 enddef
 
+def Current(name: string, loaded: dict<any>): bool
+    var spec = specs[name]
+    return spec.repo ==# loaded.repo && (spec.dev
+        ? loaded.commit ==# 'dev' && DevDir(name) ==# loaded.dir
+        : loaded.commit ==# Locked(name))
+enddef
+
 def ManagedStatus(): list<dict<any>>
     var rows: list<dict<any>> = []
     for name in order + filter(keys(active), (_, n) => !has_key(specs, n))->sort()
@@ -796,9 +868,8 @@ def ManagedStatus(): list<dict<any>>
         var dir = dev ? DevDir(name) : ''
         var state = ''
         if has_key(failures, name)
-            state = 'load error; restart'
-        elseif !empty(loaded) && (!enabled || dir !=# loaded.dir
-                || (!dev && sha !=# loaded.commit) || specs[name].repo !=# loaded.repo)
+            state = loaded.reason ==# 'reload' ? 'reload error' : 'load error; restart'
+        elseif !empty(loaded) && (!enabled || !Current(name, loaded))
             state = 'restart required'
         elseif !enabled
             state = 'disabled'
@@ -1175,7 +1246,8 @@ def Refresh()
                 Span(lines, marks, item[1], 'Header')
             endfor
         else
-            var sections: list<list<string>> = [['Load errors', 'load error; restart'], ['Restart required', 'restart required'],
+            var sections: list<list<string>> = [['Load errors', 'load error; restart'], ['Reload errors', 'reload error'],
+                ['Restart required', 'restart required'],
                 ['Missing', 'missing'], ['Loaded', 'loaded'], ['Waiting', 'waiting'], ['Disabled', 'disabled'],
                 ['Discovered · undeclared Packview installs · x to uninstall', 'orphan'],
                 [empty(config) ? 'Discovered · Space to select, m to adopt' : 'Discovered · m to migrate', 'discovered'],

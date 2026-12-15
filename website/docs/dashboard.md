@@ -7,6 +7,7 @@
 | `:PackviewUpdate [name ...]` | Resolve current revisions for the selected plugins, or all enabled plugins if no names are supplied. Apply explicit pins and update the lock. |
 | `:PackviewRestore` | Install the revisions in the lock. Each enabled declaration needs a matching entry. |
 | `:PackviewReload` | Read the current declarations and lock. Validate them before replacing existing load rules. |
+| `:PackviewReload name` | [Rerun one plugin's scripts](./development.md#reload-a-plugin) or load it if it is waiting. Use Tab to complete the name. |
 | `:PackviewLoad name` | Load an installed, enabled plugin and its dependencies immediately. |
 
 Install, update and restore run Git in a clean background Vim process. The dashboard reports the current plugin and completion or failure. Append `!` to these commands for a foreground operation that waits for completion and propagates errors to scripts. Git operations run sequentially within a sync.

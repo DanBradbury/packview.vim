@@ -424,6 +424,10 @@ call packview#Activate()
 call assert_match('Loaded  (2)', join(getline(1, '$')))
 call packview#Close()
 call assert_equal(1, tabpagenr('$'))
+let paths = [&runtimepath, &packpath]
+PackviewReload base
+call assert_equal(2, g:base_runs)
+call assert_equal(paths, [&runtimepath, &packpath])
 let entries = json_decode(join(readfile(g:packview_config)))
 let entries[1].enabled = v:false
 call writefile([json_encode(entries)], g:packview_config)
@@ -684,7 +688,37 @@ PackviewReload
 call assert_equal('restart required', packview#Status()[0].state)""")
     assert lock.read_bytes() == locked and json.loads(locked)["tool"]["commit"] == sha
     assert git(checkout, "status", "--porcelain") == before
+    (checkout / "autoload").mkdir()
+    module = checkout / "autoload" / "fixture.vim"
+    module.write_text("function! fixture#value()\nreturn 1\nendfunction\n")
+    (checkout / "autoload" / "unused.vim").write_text("throw 'unused'\n")
+    manifest.write_text(json.dumps([dict(entry, dev=True, lazy=True)]))
+    run(work, dev_path + """call assert_equal(['tool'], getcompletion('PackviewReload to', 'cmdline'))
+PackviewReload tool
+doautocmd VimEnter
+call assert_equal('working', g:loaded_from)
+call assert_equal(1, fixture#value())
+let paths = [&runtimepath, &packpath]
+let dir = g:packview_dev_path . '/tool'
+let plugin = dir . '/plugin/fixture.vim'
+call writefile(["throw 'broken edit'"], plugin)
+try
+    PackviewReload tool
+    call assert_report('expected reload error')
+catch /Reloading tool failed: broken edit/
+    call assert_equal('reload error', packview#Status()[0].state)
+endtry
+call writefile(['function! fixture#value()', 'return 2', 'endfunction'], dir . '/autoload/fixture.vim')
+call writefile(['let g:loaded_from = fixture#value()'], plugin)
+PackviewReload tool
+call assert_equal(2, g:loaded_from)
+call assert_equal(2, g:after_runs)
+call assert_equal(paths, [&runtimepath, &packpath])
+call assert_equal('loaded', packview#Status()[0].state)
+call assert_equal('reload', packview#Status()[0].reason)
+call writefile(["let g:loaded_from = 'working'"], plugin)""")
     # Turning dev off returns to the locked revision.
+    manifest.write_text(json.dumps([entry]))
     run(work, "call assert_equal('installed', g:loaded_from)")
     # Through a real startup, after/plugin runs exactly once, whether the plugin
     # loads with the other plugins or later from a filetype trigger.

@@ -24,7 +24,7 @@
 ## Features
 - 📦 Manage all your plugins wih a powerful UI
 - 📊 Profiling of loaded plugins
-- 💻 Quality of life features for plugin devs
+- 💻 [Reload a plugin](website/docs/development.md#reload-a-plugin) with `:PackviewReload name` while developing
 - 🧩 Dependency sequencing
 - 🔄 Async execution (install, update, restore)
 - 🔒 Lockfile `packview.lock` to track installed plugins
