@@ -15,6 +15,10 @@ Install, update and restore run Git in a clean background Vim process. The dashb
 
 Open `:Packview` in its own tab. Move with **j/k** or click a plugin row to place the cursor there. Press **Enter** to expand or collapse its details, including its source, revision, and dependencies. With Vim mouse support enabled, you can also click toolbar buttons to run their actions.
 
+Opening the dashboard checks installed Packview-managed plugins in the background, including disabled installs. Up to four workers check plugins in parallel. When all checks succeed and no updates are available, the dashboard shows **All plugins up-to-date**. A failed check is marked on the affected plugin.
+
+Each check follows the plugin’s configured branch, default branch, or commit pin. A plugin with a different target revision shows **updates available** and up to five incoming commits with their short hashes, subjects, and ages. Press **u** on an enabled plugin or one of its commits to update it. Dev folders and plugins discovered outside Packview are excluded.
+
 | Key | Action |
 | --- | --- |
 | `I` | Install enabled plugins |

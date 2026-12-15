@@ -35,6 +35,11 @@ var sectionNames: dict<list<string>> = {}
 # Branch and dirty state of dev checkouts, cached between dashboard repaints.
 var devinfo: dict<string> = {}
 var skipped = ''
+var checkWorkers: list<job> = []
+var checkGeneration = 0
+var checkInputs: dict<any> = {}
+var previews: dict<any> = {}
+var pendingChecks = 0
 
 def DefaultDir(): string
     return expand(has('win32') ? '~/vimfiles' : '~/.vim')
@@ -282,6 +287,7 @@ def ApplyConfig(toggles: list<string>)
     OnFiletype(&filetype)
     if panel > 0 && bufloaded(panel)
         discovered = Discover()
+        CheckUpdates()
     endif
     Refresh()
 enddef
@@ -520,6 +526,126 @@ def WriteLocks(updated: dict<any>)
     endtry
 enddef
 
+def TargetRevision(spec: dict<any>): string
+    if !empty(spec.commit)
+        return spec.commit
+    endif
+    var ref = empty(spec.branch) ? 'HEAD' : 'refs/heads/' .. spec.branch
+    var sha = isdirectory(spec.repo)
+        ? Git(['-C', spec.repo, 'rev-parse', '--verify', ref .. '^{commit}'])
+        : matchstr(Git(['ls-remote', '--exit-code', '--', spec.repo, ref]), '^\x\{40}\ze\s')
+    if !Revision(sha)
+        throw 'Unable to resolve ' .. ref .. ' for ' .. spec.repo
+    endif
+    return sha
+enddef
+
+# The background Vim resolves exactly the revision an update would install.
+export def CheckWorker()
+    var results: dict<any> = {}
+    for [name, spec] in items(ReadJson($PACKVIEW_CHECK))
+        try
+            var sha = TargetRevision(spec)
+            if sha ==? spec.base
+                continue
+            endif
+            results[name] = []
+            var git = ['-C', spec.dir]
+            if isdirectory(spec.repo)
+                git = ['-C', spec.repo]
+            else
+                Git(git + ['fetch', '--filter=blob:none', '--no-tags', '--no-write-fetch-head', '--', spec.repo, sha])
+            endif
+            var format = '--format=%h%x09%ar%x09%s'
+            var log = Git(git + ['log', '-6', format, spec.base .. '..' .. sha, '--'])
+            if empty(log)
+                log = Git(git + ['log', '-1', format, sha, '--'])
+            endif
+            results[name] = split(log, "\n")
+        catch
+            if !has_key(results, name)
+                results[name] = v:null
+            endif
+        endtry
+    endfor
+    writefile([json_encode(results)], $PACKVIEW_RESULT)
+enddef
+
+def CheckUpdates(force: bool = false)
+    var inputs: dict<any> = {}
+    for name in order
+        var spec = specs[name]
+        if !spec.dev && Ready(name)
+            var base = Locked(name)
+            inputs[name] = {repo: spec.repo, branch: spec.branch, commit: spec.commit,
+                base: base, dir: Package(name, base)}
+        endif
+    endfor
+    if inputs ==# checkInputs && (!force || pendingChecks > 0)
+        return
+    endif
+    checkGeneration += 1
+    checkInputs = inputs
+    previews = {}
+    for child in checkWorkers
+        if job_status(child) ==# 'run'
+            job_stop(child)
+        endif
+    endfor
+    checkWorkers = []
+    # Bound concurrent Git operations and amortize Vim startup across plugins.
+    pendingChecks = min([4, len(inputs)])
+    var batches: list<dict<any>> = []
+    for i in range(pendingChecks)
+        add(batches, {})
+    endfor
+    var index = 0
+    for [name, spec] in items(inputs)
+        batches[index % pendingChecks][name] = spec
+        index += 1
+    endfor
+    for batch in batches
+        StartCheck(batch, checkGeneration)
+    endfor
+enddef
+
+def StartCheck(inputs: dict<any>, generation: number)
+    var request = tempname()
+    var result = tempname()
+    var env = {PACKVIEW_CHECK: request, PACKVIEW_RESULT: result, PACKVIEW_MANAGER: manager, PACKVIEW_MODE: 'check'}
+    try
+        writefile([json_encode(inputs)], request)
+        var childJob = job_start([v:progpath, '-f', '-Nu', 'NONE', '-U', 'NONE', '-i', 'NONE', '-n', '-es',
+            '-S', manager .. '/autoload/packview_worker.vim'], {env: env, exit_cb: (child, code) => {
+                try
+                    if generation == checkGeneration
+                        try
+                            extend(previews, code == 0 ? ReadJson(result) : mapnew(inputs, (_, _) => v:null))
+                        catch
+                            extend(previews, mapnew(inputs, (_, _) => v:null))
+                        endtry
+                        pendingChecks -= 1
+                        if pendingChecks == 0
+                            Refresh()
+                        endif
+                    endif
+                finally
+                    delete(request)
+                    delete(result)
+                endtry
+            }})
+        if job_status(childJob) ==# 'fail'
+            throw 'Could not start update check'
+        endif
+        add(checkWorkers, childJob)
+    catch
+        pendingChecks -= 1
+        extend(previews, mapnew(inputs, (_, _) => v:null))
+        delete(request)
+        delete(result)
+    endtry
+enddef
+
 export def Sync(mode: string, selected: list<string>)
     Reload()
     if !empty(config) && !filereadable(config)
@@ -552,19 +678,7 @@ export def Sync(mode: string, selected: list<string>)
                 throw 'Pin differs from lock: run :PackviewUpdate ' .. name
             endif
             if empty(sha) || mode ==# 'update'
-                sha = spec.commit
-                if empty(sha)
-                    var ref = empty(spec.branch) ? 'HEAD' : 'refs/heads/' .. spec.branch
-                    if isdirectory(spec.repo)
-                        sha = Git(['-C', spec.repo, 'rev-parse', '--verify', ref .. '^{commit}'])
-                    else
-                        var reply = Git(['ls-remote', '--exit-code', '--', spec.repo, ref])
-                        sha = matchstr(reply, '^\x\{40}\ze\s')
-                    endif
-                    if !Revision(sha)
-                        throw 'Unable to resolve ' .. ref .. ' for ' .. name
-                    endif
-                endif
+                sha = TargetRevision(spec)
             endif
             InstallVersion(name, sha)
             updated[name] = {repo: spec.repo, commit: sha}
@@ -944,6 +1058,30 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameW
         targets[string(len(lines))] = id
         Span(lines, marks, dev, 'Accent')
     endif
+    if view ==# 'Plugins' && !has_key(row, 'id') && has_key(previews, id) && has_key(specs, id) && Ready(id)
+        var commits = previews[id]
+        if type(commits) != v:t_list
+            Span(lines, marks, '   update check failed', 'Warn')
+        else
+            Span(lines, marks, '   updates available', 'Active')
+            if empty(commits)
+                Span(lines, marks, ' (commit history unavailable)', 'Muted')
+            endif
+            for commit in commits[: 4]
+                var fields = split(commit, "\t", true)
+                add(lines, '          ')
+                targets[string(len(lines))] = id
+                Span(lines, marks, fields[0], 'Accent')
+                Span(lines, marks, '  ' .. join(fields[2 :], ' '), 'Header')
+                Span(lines, marks, ' (' .. fields[1] .. ')', 'Muted')
+            endfor
+            if len(commits) > 5
+                add(lines, '          ')
+                targets[string(len(lines))] = id
+                Span(lines, marks, '… more commits', 'Muted')
+            endif
+        endif
+    endif
     if get(expanded, id, false)
         var spec = get(specs, row.name, {})
         var info = [['Source', get(spec, 'repo', get(get(active, row.name, {}), 'repo', ''))],
@@ -1013,6 +1151,11 @@ def Refresh()
         add(lines, '  ')
         Span(lines, marks, printf('%d plugin%s', len(rows), len(rows) == 1 ? '' : 's'), 'Header')
         Span(lines, marks, $'   {len(loaded)} loaded by Packview', 'Muted')
+        if pendingChecks > 0
+            Span(lines, marks, '   checking for updates…', 'Muted')
+        elseif !empty(checkInputs) && empty(previews)
+            Span(lines, marks, '   All plugins up-to-date', 'Teal')
+        endif
         if !empty(operation)
             add(lines, '  ')
             Span(lines, marks, operation, operation =~? 'error' ? 'Warn' : 'Teal')
@@ -1163,6 +1306,7 @@ export def Dashboard()
             autocmd VimResized,ColorScheme * call packview#Redraw()
         augroup END
     endif
+    CheckUpdates(true)
     Refresh()
 enddef
 

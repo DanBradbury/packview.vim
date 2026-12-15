@@ -8,7 +8,11 @@ try
     g:packview_root = $PACKVIEW_ROOT
     g:packview_lock = $PACKVIEW_LOCK
     &runtimepath = escape($PACKVIEW_MANAGER, ',') .. ',' .. &runtimepath
-    packview#Sync($PACKVIEW_MODE, json_decode($PACKVIEW_NAMES))
+    if $PACKVIEW_MODE ==# 'check'
+        packview#CheckWorker()
+    else
+        packview#Sync($PACKVIEW_MODE, json_decode($PACKVIEW_NAMES))
+    endif
 catch
     writefile([v:exception, v:throwpoint], $PACKVIEW_RESULT)
     cquit 1

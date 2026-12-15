@@ -27,7 +27,7 @@ def version(repo, script):
     return git(repo, "rev-parse", "HEAD")
 
 
-def run(work, script, root='installed packages', vimrc=None):
+def run(work, script, root='installed packages', vimrc=None, project=PROJECT):
     check = work / "check.vim"
     error = work / "error.txt"
     error.unlink(missing_ok=True)
@@ -50,7 +50,7 @@ qa!
     proc = subprocess.run([VIM, "-Nu", str(vimrc or "NONE"), "-U", "NONE", "-i", "NONE",
                            "-n", "-es", "-S", str(check)], timeout=90,
                           env=dict(os.environ, PV_WORK=work.as_posix(),
-                                   PV_ROOT=root, PV_PROJECT=PROJECT.as_posix(), PV_VIMRC=str(vimrc or ""),
+                                   PV_ROOT=root, PV_PROJECT=project.as_posix(), PV_VIMRC=str(vimrc or ""),
                                    MYVIMRC="", HOME=str(work), USERPROFILE=str(work)))
     if proc.returncode or error.exists():
         raise RuntimeError(error.read_text() if error.exists() else proc.returncode)
@@ -374,6 +374,12 @@ call assert_equal('dependency of tool', packview#Status()[0].reason)
 PackviewReload
 call assert_equal(1, g:base_runs)
 Packview
+call assert_true(search('checking for updates', 'nw') > 0)
+let started = reltime()
+while search('checking for updates', 'nw') && reltimefloat(reltime(started)) < 15
+    sleep 30m
+endwhile
+call assert_true(search('All plugins up-to-date', 'nw') > 0)
 call assert_match('loaded', join(getline(1, '$')))
 call assert_equal(2, tabpagenr('$'))
 call assert_equal('', &l:wincolor)
@@ -463,7 +469,54 @@ Packview
 call search(' tool$', 'w')
 normal d
 call assert_equal('waiting', packview#Status()[1].state)""")
+    # Neither worker can finish until both are running. Fail one batch to
+    # verify that the other batch's success cannot produce an all-clear.
+    probe = work / "parallel probe"
+    for folder in ("plugin", "autoload"):
+        shutil.copytree(PROJECT / folder, probe / folder)
+    worker = probe / "autoload" / "packview_worker.vim"
+    worker.rename(worker.with_name("original.vim"))
+    worker.write_text("""let batch = json_decode(join(readfile($PACKVIEW_CHECK)))
+call writefile(keys(batch), $PV_WORK . '/started-' . getpid())
+let started = reltime()
+while len(glob($PV_WORK . '/started-*', 0, 1)) < 2
+    if reltimefloat(reltime(started)) > 10 | cquit 1 | endif
+    sleep 20m
+endwhile
+if has_key(batch, 'tool') | cquit 1 | endif
+execute 'source ' . fnameescape($PACKVIEW_MANAGER . '/autoload/original.vim')
+""")
+    run(work, """Packview
+let started = reltime()
+while search('checking for updates', 'nw') && reltimefloat(reltime(started)) < 15
+    sleep 30m
+endwhile
+call assert_true(search('tool .*update check failed', 'nw') > 0)
+call assert_equal(0, search('base .*update check failed', 'nw'))
+call assert_equal(0, search('All plugins up-to-date', 'nw'))
+""", project=probe)
+    assert len(list(work.glob("started-*"))) == 2
     new = version(tool, impl + "\nlet g:new_version = 1")
+    before = lock.read_bytes()
+    run(work, f"""Packview
+let started = reltime()
+while search('checking for updates', 'nw') && reltimefloat(reltime(started)) < 15
+    sleep 30m
+endwhile
+call assert_true(search('tool .*updates available', 'nw') > 0)
+call assert_equal(0, search('All plugins up-to-date', 'nw'))
+call assert_equal(1, len(filter(getline(1, '$'), {{_, l -> l =~ 'updates available'}})))
+call assert_true(search('{new[:7]}.*fixture (.*ago)', 'w') > 0)
+normal u
+let started = reltime()
+while !search('Sync complete', 'nw') && reltimefloat(reltime(started)) < 15
+    sleep 30m
+endwhile
+call assert_equal(0, search('updates available', 'nw'))
+call assert_match('Sync complete', join(getline(1, '$')))
+""")
+    assert json.loads(lock.read_bytes())["tool"]["commit"] == new
+    lock.write_bytes(before)
     run(work, """PackviewRestore!
 Example
 call assert_false(exists('g:new_version'))
@@ -540,6 +593,19 @@ close""", root="remote fixture")
     checkout = next((work / "remote fixture").rglob("pv_base"))
     assert git(checkout, "config", "--get", "remote.origin.partialclonefilter") == "blob:none"
     assert json.loads(lock.read_text())["base"]["repo"] == "https://github.com/fixture/base"
+    installed = git(checkout, "rev-parse", "HEAD")
+    before = lock.read_bytes()
+    incoming = version(base, "let g:base_runs = 2")
+    run(work, f"""Packview
+let started = reltime()
+while search('checking for updates', 'nw') && reltimefloat(reltime(started)) < 15
+    sleep 30m
+endwhile
+call assert_true(search('base .*updates available', 'nw') > 0)
+call assert_true(search('{incoming[:7]}.*fixture', 'nw') > 0)
+""", root="remote fixture")
+    assert git(checkout, "rev-parse", "HEAD") == installed
+    assert lock.read_bytes() == before
     run(work, """PackviewInstall
 let start = reltime()
 while !exists('g:base_runs') && reltimefloat(reltime(start)) < 30
