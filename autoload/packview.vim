@@ -62,8 +62,8 @@ def Repo(src: string): string
     throw 'Invalid repository (use owner/repo, HTTPS, or an absolute local path): ' .. src
 enddef
 
-def Revision(value: any): bool
-    return type(value) == v:t_string && value =~# '^\x\{40}$'
+export def Revision(value: any): bool
+    return type(value) == v:t_string && (len(value) == 40 || len(value) == 64) && value =~# '^\x\+$'
 enddef
 
 def ReadLocks(path: string): dict<any>
@@ -598,7 +598,7 @@ def TargetRevision(spec: dict<any>): string
     var ref = empty(spec.branch) ? 'HEAD' : 'refs/heads/' .. spec.branch
     var sha = isdirectory(spec.repo)
         ? Git(['-C', spec.repo, 'rev-parse', '--verify', ref .. '^{commit}'])
-        : matchstr(Git(['ls-remote', '--exit-code', '--', spec.repo, ref]), '^\x\{40}\ze\s')
+        : matchstr(Git(['ls-remote', '--exit-code', '--', spec.repo, ref]), '^\x\+\ze\s')
     if !Revision(sha)
         throw 'Unable to resolve ' .. ref .. ' for ' .. spec.repo
     endif

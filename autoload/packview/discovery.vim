@@ -95,7 +95,7 @@ export def Declaration(row: dict<any>, Git: func(list<string>): string): dict<an
             entry[newkey] = options[old]
         endif
     endfor
-    if has_key(entry, 'commit') && entry.commit !~# '^\x\{40}$'
+    if has_key(entry, 'commit') && !packview#Revision(entry.commit)
         throw 'Use a full commit SHA to migrate this revision'
     endif
     if has_key(entry, 'branch') && (entry.branch !~# '^[A-Za-z0-9_][A-Za-z0-9_./-]*$' || has_key(entry, 'commit'))

@@ -795,6 +795,30 @@ call assert_match('Dev folder missing', execute('messages'))""")
     print("Passed dev mode: working folder load, skipped sync, dashboard, toggle off and missing folder.")
 
 
+def sha256_remote(work):
+    repo = work / "modern"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-qb", "main", "--object-format=sha256")
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    sha = version(repo, "let g:modern = 1")
+    manifest = work / "manifest.json"
+    entry = dict(repo="fixture/modern")
+    manifest.write_text(json.dumps([entry]))
+    remote = f"""let $GIT_CONFIG_COUNT = '1'
+let $GIT_CONFIG_KEY_0 = 'url.{repo.as_uri()}.insteadOf'
+let $GIT_CONFIG_VALUE_0 = 'https://github.com/fixture/modern'
+"""
+    run(work, remote + """PackviewInstall!
+call assert_equal(1, g:modern)
+call assert_false(packview#Revision(repeat('a', 41)))
+call assert_false(packview#Revision(repeat('z', 64)))""")
+    assert json.loads((work / "manifest.json.lock").read_text())["modern"]["commit"] == sha
+    manifest.write_text(json.dumps([dict(entry, commit=sha)]))
+    run(work, remote + """PackviewRestore!
+call assert_equal(1, g:modern)""", root="restored")
+    print("Passed SHA-256 remote install, pin and lockfile restore.")
+
+
 def real_plugins(work, bundle):
     manifest = []
     for name in ("nerdtree", "vim-fugitive"):
@@ -828,6 +852,7 @@ if __name__ == "__main__":
         discovery(directory / "discovery")
         cleanup(directory / "cleanup")
         dev_mode(directory / "dev mode")
+        sha256_remote(directory / "sha256")
         main(directory)
         if len(sys.argv) > 2:
             real_plugins(directory, Path(sys.argv[2]))

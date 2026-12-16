@@ -18,7 +18,7 @@ Set `g:packview_root` to override the package data directory. The default is `pa
 | `filetypes` | Exact Vim filetypes that trigger loading. Command and filetype triggers can coexist. |
 | `depends` | List of declared plugin names. Dependencies load first. Missing dependencies, cycles, and enabled plugins depending on disabled ones are config errors. |
 | `branch` | Follow this Git branch on update. The default follows the remote's HEAD. |
-| `commit` | Pin a full 40-character Git commit instead of following a branch. After changing a pin, run `:PackviewUpdate name`. |
+| `commit` | Pin a full Git commit ID (40 hex characters for SHA-1 or 64 for SHA-256). After changing a pin, run `:PackviewUpdate name`. |
 | `dev` | Boolean, default false. Load your own working folder in place of the installed copy. See [Develop a plugin](./development.md). |
 
 An enabled plugin with no triggers loads when the manager starts or when installation completes, unless marked lazy. Filetype loads rerun Vim's standard ftplugin and indent handlers for the current buffer. Plugins that need to observe the initial BufRead or their own initial FileType autocommands should load eagerly. Command aliases, custom completion, keymap triggers and post-install build hooks are outside the current implementation.
