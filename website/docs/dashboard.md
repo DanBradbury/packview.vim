@@ -4,7 +4,7 @@
 |---|---|
 | `:Packview` | Open the dashboard. Shows enabled, disabled, missing, waiting, loaded, error and restart information through the state, revision and trigger fields. |
 | `:PackviewInstall` | Install enabled plugins. Reuse the lock wherever possible. Resolve a revision and create a lock entry for newly declared plugins. |
-| `:PackviewUpdate [name ...]` | Resolve current revisions for the selected plugins, or all enabled plugins if no names are supplied. Apply explicit pins and update the lock. |
+| `:PackviewUpdate [name ...]` | Update the named plugins. With no names, update enabled plugins marked **updates available** while the dashboard is open, or resolve all enabled plugins when it is closed. |
 | `:PackviewRestore` | Install the revisions in the lock. Each enabled declaration needs a matching entry. |
 | `:PackviewReload` | Read the current declarations and lock. Validate them before replacing existing load rules. |
 | `:PackviewReload name` | [Rerun one plugin's scripts](./development.md#reload-a-plugin) or load it if it is waiting. Use Tab to complete the name. |
@@ -23,7 +23,7 @@ Each check follows the plugin’s configured branch, default branch, or commit p
 | Key | Action |
 | --- | --- |
 | `I` | Install enabled plugins |
-| `U` / `u` | Update all enabled plugins / the selected plugin |
+| `U` / `u` | Apply available updates to enabled plugins after the check finishes / update the selected plugin |
 | `R` | Restore locked revisions |
 | `L` | Load the selected plugin |
 | `o` | Open the selected repository on GitHub |

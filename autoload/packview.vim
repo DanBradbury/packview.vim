@@ -811,19 +811,36 @@ export def Run(mode: string, names: list<string>, bang: string)
     if pending
         throw 'A Packview operation is already running'
     endif
+    var selected = names
+    if mode ==# 'update' && empty(names) && panel > 0 && bufloaded(panel)
+        Reload()
+        if pendingChecks > 0
+            echomsg 'Packview is checking for updates. Retry when the check finishes.'
+            return
+        endif
+        # A list (even without history) means the target changed. Failed checks
+        # are null, and passing an empty selection to Sync would update all.
+        selected = filter(copy(order), (_, name) => specs[name].enabled
+            && type(get(previews, name, v:null)) == v:t_list)
+        if empty(selected)
+            echomsg 'Packview: no confirmed updates for enabled plugins'
+            return
+        endif
+    elseif bang !=# '!'
+        Reload()
+    endif
     if bang ==# '!'
-        Sync(mode, names)
+        Sync(mode, selected)
         return
     endif
-    Reload()
     if !empty(config) && !filereadable(config)
         throw 'Create a plugin manifest at ' .. config
     endif
-    skipped = SkippedDev(names)
+    skipped = SkippedDev(selected)
     result_file = tempname()
     progress_file = tempname()
     var env = {PACKVIEW_CONFIG: config, PACKVIEW_ROOT: root, PACKVIEW_LOCK: lockfile,
-        PACKVIEW_MODE: mode, PACKVIEW_NAMES: json_encode(names), PACKVIEW_MANAGER: manager,
+        PACKVIEW_MODE: mode, PACKVIEW_NAMES: json_encode(selected), PACKVIEW_MANAGER: manager,
         PACKVIEW_PROGRESS: progress_file, PACKVIEW_RESULT: result_file}
     try
         if empty(config)
@@ -1276,7 +1293,7 @@ def Refresh()
             add(lines, '  ')
             Span(lines, marks, 'Keyboard', 'Header')
             for item in [['j / k', 'Select next / previous plugin'], ['Enter', 'Expand plugin or activate toolbar button'],
-                    [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / u', 'Load / update selected plugin'], ['I / U / R', 'Install / update all / restore locked revisions'],
+                    [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / u', 'Load / update selected plugin'], ['I / U / R', 'Install / apply available updates / restore locked revisions'],
                     ['Space / A', 'Mark one managed plugin / all in its section'],
                     ['o', 'Open selected plugin on GitHub'], ['d', 'Disable / enable marked plugins or current row'],
                     ['x', 'Uninstall marked disabled plugins or current disabled / undeclared install'], ['C', 'Uninstall all undeclared Packview installs'],

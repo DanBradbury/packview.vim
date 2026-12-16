@@ -4,7 +4,7 @@
 
 Sync your vimrc, install Packview, and run `:PackviewInstall`. Each machine generates its own `packview.lock` recording the revisions it selected. A fresh install takes the current tip of each plugin's branch unless you specify a `commit` in your vimrc.
 
-Subsequent installs reuse those local revisions. Run `:PackviewUpdate nerdtree` to update NERDTree on this machine, or `:PackviewUpdate` to update all enabled plugins. Use `:PackviewRestore` to reinstall the exact revisions already recorded locally.
+Subsequent installs reuse those local revisions. Run `:PackviewUpdate nerdtree` to update NERDTree on this machine. With the dashboard open, `:PackviewUpdate` applies confirmed updates to enabled plugins. With the dashboard closed, it checks all enabled plugins for new revisions. Use `:PackviewRestore` to reinstall the exact revisions already recorded locally.
 
 The default lockfile is `~/vimfiles/packview.lock` on Windows and `~/.vim/packview.lock` on Unix. If you track that directory in a dotfiles repo, you can add `packview.lock` to its `.gitignore`. Set `g:packview_lock` to choose a different local path.
 

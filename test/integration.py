@@ -380,6 +380,8 @@ while search('checking for updates', 'nw') && reltimefloat(reltime(started)) < 1
     sleep 30m
 endwhile
 call assert_true(search('All plugins up-to-date', 'nw') > 0)
+normal U
+call assert_match('no confirmed updates', execute('messages'))
 call assert_match('loaded', join(getline(1, '$')))
 call assert_equal(2, tabpagenr('$'))
 call assert_equal('', &l:wincolor)
@@ -496,6 +498,8 @@ while search('checking for updates', 'nw') && reltimefloat(reltime(started)) < 1
     sleep 30m
 endwhile
 call assert_true(search('tool .*update check failed', 'nw') > 0)
+PackviewUpdate!
+call assert_match('no confirmed updates', execute('messages'))
 call assert_equal(0, search('base .*update check failed', 'nw'))
 call assert_equal(0, search('All plugins up-to-date', 'nw'))
 """, project=probe)
@@ -503,6 +507,29 @@ call assert_equal(0, search('All plugins up-to-date', 'nw'))
     git(tool, "commit", "--allow-empty", "-qm", "longer commit subject")
     new = version(tool, impl + "\nlet g:new_version = 1")
     before = lock.read_bytes()
+    # A dirty, up-to-date checkout would abort the sync if U included it.
+    base_script = next((work / "installed packages").rglob("pv_base/plugin/fixture.vim"))
+    original = base_script.read_bytes()
+    try:
+        base_script.write_bytes(original + b'\n" local edit\n')
+        run(work, r"""Packview
+let started = reltime()
+while search('checking for updates', 'nw') && reltimefloat(reltime(started)) < 15
+    sleep 30m
+endwhile
+call assert_true(search('tool .*updates available', 'nw') > 0)
+normal U
+let started = reltime()
+while !search('Sync complete\|Sync error', 'nw') && reltimefloat(reltime(started)) < 15
+    sleep 30m
+endwhile
+call assert_match('Sync complete', join(getline(1, '$')))""")
+        updated = json.loads(lock.read_bytes())
+        assert updated["tool"]["commit"] == new
+        assert updated["base"] == json.loads(before)["base"]
+    finally:
+        base_script.write_bytes(original)
+        lock.write_bytes(before)
     run(work, f"""Packview
 let started = reltime()
 while search('checking for updates', 'nw') && reltimefloat(reltime(started)) < 15
