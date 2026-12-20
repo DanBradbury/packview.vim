@@ -1,0 +1,21 @@
+# Start in advisory mode. Calibrate absolute limits on the CI runner.
+samples: 12
+warmups: 1
+defaults:
+  regression_pct: 20
+  minimum_delta_ms: 1
+benchmarks:
+  startup_100:
+    max_ms: 15
+  startup_500:
+    max_ms: 45
+  dashboard_dev:
+    max_ms: 25
+  dashboard_dev_ready:
+    max_ms: 200
+  dashboard_dev_repaint:
+    minimum_delta_ms: 0.2
+  filetype_miss:
+    minimum_delta_ms: 0.02
+  lazy_command:
+    minimum_delta_ms: 0.1
