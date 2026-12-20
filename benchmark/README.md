@@ -4,6 +4,7 @@ Run from the Packview repository root with [Professor Vim](https://github.com/Da
 
 ```sh
 ../professor-vim/bin/professor bench
+../professor-vim/bin/professor bench startup dev_dashboard
 ../professor-vim/bin/professor compare HEAD WORKTREE
 ../professor-vim/bin/professor compare HEAD^ HEAD startup_100 dashboard --samples 20
 ../professor-vim/bin/professor bench --json > /tmp/packview-bench.json
@@ -11,12 +12,13 @@ Run from the Packview repository root with [Professor Vim](https://github.com/Da
 
 Each sample uses a fresh headless Vim and temporary home. Both revisions use the current benchmark scripts. The table reports median milliseconds per operation and median absolute deviation. Compare HEAD against itself to gauge noise before interpreting small changes.
 
-| Case | Timed operation |
+[cases.yml](cases.yml) defines the inputs for [startup.vim](startup.vim) and [dev_dashboard.vim](dev_dashboard.vim). Add a row to test another size. Use the script name to run the group, or a case ID such as `startup_100` to run one row. IDs also identify budgets and historical results.
+
+| Script | Timed operation |
 | --- | --- |
-| `startup_0`, `startup_10`, `startup_100`, `startup_500` | Source Packview and register the stated number of lazy declarations with command and filetype triggers |
+| `startup` | Source Packview with 0, 10, 100 or 500 lazy declarations |
 | `dashboard` | Open the dashboard with 100 missing plugins |
-| `dashboard_dev_plain`, `dashboard_dev_one`, `dashboard_dev` | Open the same five lazy dev rows with zero, one or five empty Git repositories on branch main |
-| `dashboard_dev_repaint` | Repaint the Plugins page with five Git checkouts after first open, averaged over 20 calls |
+| `dev_dashboard` | Open five dev rows with zero, one or five Git checkouts, wait for Git status, or repaint an open dashboard |
 | `filetype_miss` | Dispatch a FileType event with no match among 100 declarations, averaged over 200 calls |
 | `lazy_command` | Invoke a command stub, load its local dev plugin and execute the command |
 

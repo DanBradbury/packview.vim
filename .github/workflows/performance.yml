@@ -44,7 +44,7 @@ jobs:
       - name: Check plugin behavior
         run: python3 test/integration.py
       - name: Compare revisions
-        uses: DanBradbury/professor-vim@ac397486e756469f7a5349619d404f99f7f4c044
+        uses: DanBradbury/professor-vim@384ef1dad92bba8932bd9d6b27afa097e27731ff
         with:
           base: ${{ github.event.pull_request.base.sha || inputs.base }}
           candidate: ${{ github.event.pull_request.head.sha || github.sha }}

@@ -1,0 +1,13 @@
+# Each group names one Vim script. Keys below it are stable IDs for budgets and history.
+startup:
+  startup_0:   {plugins: 0}
+  startup_10:  {plugins: 10}
+  startup_100: {plugins: 100}
+  startup_500: {plugins: 500}
+
+dev_dashboard:
+  dashboard_dev_plain:   {git_checkouts: 0, operation: open}
+  dashboard_dev_one:     {git_checkouts: 1, operation: open}
+  dashboard_dev:         {git_checkouts: 5, operation: open}
+  dashboard_dev_ready:   {git_checkouts: 5, operation: ready}
+  dashboard_dev_repaint: {git_checkouts: 5, operation: repaint}
