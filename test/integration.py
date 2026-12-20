@@ -778,7 +778,16 @@ def dev_mode(work):
     manifest.write_text(json.dumps([dict(entry, dev=True)]))
     version(source, "let g:loaded_from = 'newer'")
     before = git(checkout, "status", "--porcelain")
-    dev_path = "let g:packview_dev_path = $PV_WORK . '/checkouts'\nPackviewReload\n"
+    dev_path = """function! WaitForDev(pattern)
+    let started = reltime()
+    while !search(a:pattern, 'nw')
+        if reltimefloat(reltime(started)) > 10
+            throw 'Missing Git status: ' . join(getline(1, '$'))
+        endif
+        sleep 5m
+    endwhile
+endfunction
+""" + "let g:packview_dev_path = $PV_WORK . '/checkouts'\nPackviewReload\n"
     run(work, dev_path + """call assert_equal('working', g:loaded_from)
 doautocmd VimEnter
 call assert_equal(1, g:after_runs)
@@ -789,6 +798,7 @@ call assert_match('skipped dev: tool', execute('messages'))
 PackviewRestore!
 PackviewInstall!
 Packview
+call WaitForDev('tool .*modified$')
 call assert_true(search('tool .* ms   startup/config   dev   main   modified$', 'w') > 0)
 call assert_equal(0, search('checkouts.tool', 'nw'))
 call packview#Activate()
@@ -865,6 +875,10 @@ call writefile(["let g:loaded_from = 'working'"], plugin)""")
     manifest.write_text(json.dumps([dict(entry, dev=True), dict(repo=other.as_posix(), dev=True)]))
     run(work, dev_path + """set columns=120
 Packview
+PackviewReload
+Packview
+call WaitForDev('tool .*modified$')
+call WaitForDev('companion .*clean$')
 let dirty = getline(search('tool .*dev .*modified', 'w'))
 let clean = getline(search('companion .*dev .*clean', 'w'))
 call assert_match('feature/very-long-b…', clean)
@@ -877,6 +891,7 @@ close""")
     manifest.write_text(json.dumps([entry, dict(repo=other.as_posix(), dev=True)]))
     run(work, dev_path + """set columns=80
 Packview
+call WaitForDev('companion .*clean$')
 for page in ['Plugins', 'Profile']
     call packview#Page(page)
     let regular = getline(search('tool .* ms   startup/config$', 'w'))
@@ -886,6 +901,26 @@ for page in ['Plugins', 'Profile']
     call assert_equal(match(regular, ' ms '), match(local, ' ms '))
     call assert_equal(match(regular, 'startup/config'), match(local, 'startup/config'))
 endfor
+close""")
+    # Closing or reloading during status collection must not populate a new dashboard
+    # with stale results. Detached checkouts still distinguish untracked files.
+    git(other, "checkout", "--detach", "-q")
+    (other / "untracked.txt").write_text("change")
+    manifest.write_text(json.dumps([dict(repo=other.as_posix(), dev=True)]))
+    run(work, dev_path + """set columns=120
+Packview
+sleep 1m
+close
+let $GIT_TRACE2_EVENT = $PV_WORK . '/git-trace.json'
+Packview
+call WaitForDev('companion .*dev .*detached .*modified$')
+call packview#Page('Profile')
+call packview#Page('Plugins')
+sleep 50m
+let commands = filter(map(readfile($GIT_TRACE2_EVENT), 'json_decode(v:val)'), 'v:val.event ==# "start"')
+call assert_equal(1, len(commands))
+call assert_true(index(commands[0].argv, '--porcelain=v2') >= 0)
+call assert_true(search('companion .*dev .*detached .*modified$', 'nw') > 0)
 close""")
     # A missing folder is an error, not a silent fallback to the installed copy.
     manifest.write_text(json.dumps([dict(entry, dev=True)]))

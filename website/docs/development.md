@@ -11,7 +11,7 @@ let g:packview_plugins = [
 
 In a JSON manifest the field is `"dev": true`. Restart Vim to switch to the working folder. Packview loads `g:packview_dev_path` + plugin name as it is on disk, uncommitted edits included.
 
-- The dashboard shows **dev** after the load trigger. Git checkouts show **clean** or **modified** and the branch when space allows. Press **Enter** to see the folder, full branch name and source. The inactive lock entry shows which revision Packview keeps for when you turn dev mode off.
+- The dashboard shows **dev** after the load trigger. Packview checks Git status in the background when you open the dashboard. Git checkouts show **clean** or **modified** and the branch when space allows. Reopen the dashboard to refresh those details. Press **Enter** to see the folder, full branch name and source. The inactive lock entry shows which revision Packview keeps for when you turn dev mode off.
 - Install, update and restore skip dev plugins and never write to your folder. Their lock entries are kept.
 - If the folder is missing, Packview reports an error. It does not fall back to the installed copy.
 - Help tags are not generated. Run `:helptags` on the folder's `doc` directory if you need them.

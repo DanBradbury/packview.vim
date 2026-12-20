@@ -34,6 +34,10 @@ var sectionLines: dict<string> = {}
 var sectionNames: dict<list<string>> = {}
 # Branch and dirty state of dev checkouts, cached between dashboard repaints.
 var devinfo: dict<dict<any>> = {}
+var devGeneration = 0
+var devJobs: dict<job> = {}
+var devQueue: list<string> = []
+var devTimer = -1
 var skipped = ''
 var checkWorkers: list<job> = []
 var checkGeneration = 0
@@ -278,7 +282,7 @@ def ApplyConfig(toggles: list<string>)
     root = nextroot
     lockfile = nextlock
     initialized = true
-    devinfo = {}
+    ResetDevInfo()
     if get(g:, 'packview_worker', false)
         return
     endif
@@ -1137,30 +1141,91 @@ def Span(lines: list<string>, marks: list<dict<any>>, value: string, tone: strin
     endif
 enddef
 
-def DevInfo(dir: string): dict<any>
-    if empty(getftype(dir .. '/.git'))
+def ResetDevInfo()
+    devGeneration += 1
+    if devTimer >= 0
+        timer_stop(devTimer)
+        devTimer = -1
+    endif
+    for child in values(devJobs)
+        if job_status(child) ==# 'run'
+            job_stop(child)
+        endif
+    endfor
+    devJobs = {}
+    devQueue = []
+    devinfo = {}
+enddef
+
+def ParseDevInfo(lines: list<string>): dict<any>
+    var branch = ''
+    var changed = false
+    for line in lines
+        if line =~# '^# branch\.head '
+            branch = strpart(line, strlen('# branch.head '))
+        elseif line !~# '^# '
+            changed = true
+            break
+        endif
+    endfor
+    if empty(branch)
         return {}
     endif
+    if branch ==# '(detached)'
+        branch = 'detached'
+    endif
+    var label = branch
+    if strdisplaywidth(branch) > 20
+        label = strcharpart(branch, 0, 19)
+        while strdisplaywidth(label .. '…') > 20
+            label = strcharpart(label, 0, strchars(label) - 1)
+        endwhile
+        label ..= '…'
+    endif
+    return {branch: branch, label: label, changed: changed}
+enddef
+
+def StartDevCheck(dir: string, generation: number)
+    var out = tempname()
     try
-        # --no-optional-locks keeps status from rewriting the user's index.
-        var git = ['--no-optional-locks', '-C', dir]
-        var branch = Git(git + ['branch', '--show-current'])
-        var changed = !empty(Git(git + ['status', '--porcelain']))
-        if empty(branch)
-            branch = 'detached'
+        var git = has('win32') ? ['git', '-c', 'core.longpaths=true'] : ['git']
+        var childJob = job_start(git + ['--no-optional-locks', '-C', dir, 'status',
+            '--porcelain=v2', '--branch', '--no-ahead-behind'], {
+            out_io: 'file', out_name: out, err_io: 'null', in_io: 'null',
+            env: {GIT_TERMINAL_PROMPT: '0'}, exit_cb: (child, code) => {
+                try
+                    if generation == devGeneration
+                        remove(devJobs, dir)
+                        if code == 0 && filereadable(out)
+                            devinfo[dir] = ParseDevInfo(readfile(out))
+                        endif
+                        PumpDevChecks()
+                        if empty(devJobs)
+                            Refresh()
+                        endif
+                    endif
+                finally
+                    delete(out)
+                endtry
+            }})
+        if job_status(childJob) ==# 'fail'
+            delete(out)
+            return
         endif
-        var label = branch
-        if strdisplaywidth(branch) > 20
-            label = strcharpart(branch, 0, 19)
-            while strdisplaywidth(label .. '…') > 20
-                label = strcharpart(label, 0, strchars(label) - 1)
-            endwhile
-            label ..= '…'
-        endif
-        return {branch: branch, label: label, changed: changed}
+        devJobs[dir] = childJob
     catch
-        return {}
+        delete(out)
     endtry
+enddef
+
+def PumpDevChecks()
+    if panel <= 0 || empty(win_findbuf(panel))
+        devQueue = []
+        return
+    endif
+    while !empty(devQueue) && len(devJobs) < 4
+        StartDevCheck(remove(devQueue, -1), devGeneration)
+    endwhile
 enddef
 
 def DevBranchWidth(group: list<dict<any>>): number
@@ -1169,7 +1234,17 @@ def DevBranchWidth(group: list<dict<any>>): number
         var dir = get(row, 'dev', '')
         if !empty(dir)
             if !has_key(devinfo, dir)
-                devinfo[dir] = DevInfo(dir)
+                devinfo[dir] = {}
+                if !empty(getftype(dir .. '/.git'))
+                    add(devQueue, dir)
+                    # Defer launching Git until the initial render has returned.
+                    if devTimer < 0
+                        devTimer = timer_start(0, (_) => {
+                            devTimer = -1
+                            PumpDevChecks()
+                        })
+                    endif
+                endif
             endif
             width = max([width, strdisplaywidth(get(devinfo[dir], 'label', ''))])
         endif
@@ -1432,7 +1507,7 @@ export def Dashboard()
         Reload()
     endif
     discovered = Discover()
-    devinfo = {}
+    ResetDevInfo()
     var wins = panel > 0 ? win_findbuf(panel) : []
     if !empty(wins)
         win_gotoid(wins[0])
