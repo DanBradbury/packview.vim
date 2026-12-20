@@ -501,13 +501,18 @@ export def Trigger(name: string, cmd: string, args: string, bang: string, count:
 enddef
 
 def Git(args: list<string>): string
+    return RunGit(args, '')
+enddef
+
+def RunGit(args: list<string>, stdin: string): string
     var out = tempname()
     var err = tempname()
     var job: job
     var output: string
     try
         var git = has('win32') ? ['git', '-c', 'core.longpaths=true'] : ['git']
-        job = job_start(git + args, {out_io: 'file', out_name: out, err_io: 'file', err_name: err, in_io: 'null', env: {GIT_TERMINAL_PROMPT: '0'}})
+        job = job_start(git + args, {out_io: 'file', out_name: out, err_io: 'file', err_name: err,
+            in_io: empty(stdin) ? 'null' : 'file', in_name: stdin, env: {GIT_TERMINAL_PROMPT: '0'}})
         if job_status(job) ==# 'fail'
             throw 'Cannot start Git'
         endif
@@ -526,6 +531,57 @@ def Git(args: list<string>): string
         delete(err)
     endtry
     return output
+enddef
+
+# Read from the requested tree, never the default branch or a working-tree symlink.
+def ConfigureSparseCheckout(target: string, sha: string): bool
+    var git = ['-C', target]
+    var entry = Git(git + ['ls-tree', sha, '--', '.packviewignore'])
+    if empty(entry)
+        return false
+    endif
+    if entry !~# '^100[0-7]\{3} blob '
+        throw '.packviewignore must be a regular file'
+    endif
+
+    # Git sparse checkout uses gitignore syntax with the opposite polarity.
+    var patterns = ['/*']
+    var contents = Git(git + ['cat-file', 'blob', sha .. ':.packviewignore'])
+    for line in split(substitute(contents, '^\%uFEFF', '', ''), "\n")
+        if line =~# '^\s*$\|^#' || line ==# '!'
+            continue
+        endif
+        add(patterns, line[0] ==# '!' ? strpart(line, 1) : '!' .. line)
+    endfor
+    if len(patterns) == 1
+        return false
+    endif
+
+    var input = tempname()
+    try
+        writefile(patterns, input)
+        RunGit(git + ['sparse-checkout', 'set', '--no-cone', '--stdin'], input)
+    finally
+        delete(input)
+    endtry
+    return true
+enddef
+
+def InstallSubmodules(target: string, sparse: bool)
+    var paths: list<string> = []
+    if sparse
+        # An unrestricted submodule update also initializes skipped gitlinks.
+        var entries = Git(['-C', target, '-c', 'core.quotePath=false', 'ls-files', '--stage', '-t'])
+        for entry in split(entries, "\n")
+            if entry =~# '^H 160000 '
+                add(paths, split(entry, "\t")[1])
+            endif
+        endfor
+        if empty(paths)
+            return
+        endif
+    endif
+    Git(['-C', target, '--literal-pathspecs', 'submodule', 'update', '--init', '--recursive', '--'] + paths)
 enddef
 
 def InstallVersion(name: string, sha: string)
@@ -558,9 +614,10 @@ def InstallVersion(name: string, sha: string)
         else
             Git(['clone', '--filter=blob:none', '--no-checkout', '--', source, target])
         endif
+        var sparse = ConfigureSparseCheckout(target, sha)
         Git(['-C', target, 'checkout', '--detach', sha])
         if filereadable(target .. '/.gitmodules')
-            Git(['-C', target, 'submodule', 'update', '--init', '--recursive'])
+            InstallSubmodules(target, sparse)
         endif
         if isdirectory(target .. '/doc') && !empty(glob(target .. '/doc/*.txt')) && !filereadable(target .. '/doc/tags')
             execute 'helptags ' .. fnameescape(target .. '/doc')

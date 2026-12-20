@@ -12,6 +12,8 @@ The default lockfile is `~/vimfiles/packview.lock` on Windows and `~/.vim/packvi
 
 For remote plugins, Packview requests a partial clone with `--filter=blob:none`. Git fetches the files needed for the selected commit at checkout. For a repository on your filesystem, Packview creates an independent checkout from a Git bundle.
 
+If the plugin ships a [`.packviewignore` file](./development.md#exclude-files-from-installs), Packview applies the rules from the selected commit before checking out files. A partial clone can then skip downloading excluded blobs when the server supports filtering. Local bundles still contain the full Git history. A missing or empty rules file gives you a full checkout.
+
 Packview checks out each revision into its own native optional package and activates it with `:packadd`. Updates stage checkouts before replacing the lock, so a failure later in a batch leaves the previous selection intact. Existing checked-out revisions remain available for rollback and running Vim sessions. Update and restore check the HEAD and tracked changes of existing target checkouts. Failed syncs can leave complete, unselected checkouts in the data root. There is currently no automatic pruning.
 
 Concurrent syncs using the same lockfile are rejected. If a worker is forcibly terminated, verify that no sync is running before removing a leftover `.busy` directory next to the lockfile.

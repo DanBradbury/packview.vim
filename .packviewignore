@@ -1,0 +1,8 @@
+# Development and publishing files
+/.github/
+/assets/
+/benchmark/
+/example/
+/test/
+/website/
+/professor.yml
