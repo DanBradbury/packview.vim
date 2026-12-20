@@ -185,6 +185,7 @@ def ApplyConfig(toggles: list<string>)
     endfor
     var names: list<string> = []
     var owners: dict<string> = {}
+    var seenNames: dict<bool> = {}
     for item in raw
         if type(item) != v:t_dict || type(get(item, 'repo', 0)) != v:t_string
             throw 'Every plugin needs a repo string'
@@ -196,9 +197,10 @@ def ApplyConfig(toggles: list<string>)
         endfor
         var repo = Repo(item.repo)
         var name = get(item, 'name', fnamemodify(repo, ':t')->substitute('\.git$', '', ''))
-        if type(name) != v:t_string || name !~# '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || has_key(next, name) || index(mapnew(names, (_, n) => tolower(n)), tolower(name)) >= 0
+        if type(name) != v:t_string || name !~# '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || has_key(seenNames, tolower(name))
             throw 'Duplicate or invalid plugin name: ' .. string(name)
         endif
+        seenNames[tolower(name)] = true
         var spec = extend({enabled: true, lazy: false, dev: false, branch: '', commit: '', commands: [], filetypes: [], depends: []}, copy(item))
         spec.repo = repo
         if type(spec.enabled) != v:t_bool || type(spec.lazy) != v:t_bool || type(spec.dev) != v:t_bool || type(spec.branch) != v:t_string || type(spec.commit) != v:t_string

@@ -56,6 +56,23 @@ qa!
         raise RuntimeError(error.read_text() if error.exists() else proc.returncode)
 
 
+def declaration_names(work):
+    work.mkdir()
+    run(work, """let &packpath = $PV_WORK
+let entries = [{'repo': 'fixture/Zed'}, {'repo': 'fixture/alpha'}]
+call writefile([json_encode(entries)], g:packview_config)
+PackviewReload
+for name in ['Zed', 'zED']
+    call writefile([json_encode(entries + [{'repo': 'other/' . name}])], g:packview_config)
+    try
+        PackviewReload
+        call assert_report('Expected duplicate name rejection')
+    catch /Duplicate or invalid plugin name/
+    endtry
+    call assert_equal(['Zed', 'alpha'], map(packview#Status(), 'v:val.name'))
+endfor""")
+
+
 def discovery(work):
     work.mkdir()
     opener = work / "autoload" / "dist" / "vim9.vim"
@@ -936,6 +953,7 @@ if __name__ == "__main__":
     directory.mkdir()
     try:
         vimrc_adoption(directory / "vimrc adoption")
+        declaration_names(directory / "names")
         discovery(directory / "discovery")
         cleanup(directory / "cleanup")
         dev_mode(directory / "dev mode")
