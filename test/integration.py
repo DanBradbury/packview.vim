@@ -345,6 +345,65 @@ call assert_equal('restart required', packview#Status()[0].state)""", vimrc=othe
     print("Passed vimrc-only setup on a second machine, local revision reuse, and independent updates.")
 
 
+def missing_only(work):
+    work.mkdir()
+    existing = work / "existing"
+    incoming = work / "incoming"
+    for repo in (existing, incoming):
+        repo.mkdir()
+        git(repo, "init", "-qb", "main")
+        version(repo, '" initial revision')
+    manifest = work / "manifest.json"
+    lock = work / "manifest.json.lock"
+    specs = [dict(name="loaded", repo=existing.as_posix()),
+             dict(name="waiting", repo=existing.as_posix(), lazy=True),
+             dict(name="removed", repo=incoming.as_posix())]
+    manifest.write_text(json.dumps(specs))
+    run(work, "PackviewInstall!")
+    before = json.loads(lock.read_text())
+    versions = work / "installed packages" / "versions"
+    (versions / "removed").rename(work / "aside")
+    version(incoming, '" newer revision')
+    version(existing, '" update available')
+    specs.extend(dict(name=name, repo=incoming.as_posix()) for name in ("first", "second"))
+    manifest.write_text(json.dumps(specs))
+
+    # Capture only Git operations after the dashboard's initial update check.
+    run(work, r"""Packview
+let start = reltime()
+while search('checking for updates', 'nw') && reltimefloat(reltime(start)) < 15
+    sleep 20m
+endwhile
+call assert_true(search('waiting .*updates available', 'nw') > 0)
+let $GIT_TRACE2_EVENT = $PV_WORK . '/install.trace'
+normal I
+let start = reltime()
+while (!search('Sync complete\|Sync error', 'nw') || search('checking for updates', 'nw')) && reltimefloat(reltime(start)) < 20
+    sleep 20m
+endwhile
+call assert_match('Sync complete · Installed 3 plugins', join(getline(1, '$')))
+call assert_true(search('waiting .*updates available', 'nw') > 0)
+call assert_true(search('removed .*updates available', 'nw') > 0)
+call assert_equal(['loaded', 'waiting', 'loaded', 'loaded', 'loaded'], map(packview#Status()[:4], 'v:val.state'))""")
+    after = json.loads(lock.read_text())
+    assert all(after[name] == entry for name, entry in before.items())
+    events = map(json.loads, (work / "install.trace").read_text().splitlines())
+    commands = [event["argv"] for event in events if event["event"] == "start"]
+    assert sum("clone" in args for args in commands) == 3
+    for args in commands:
+        assert not any(path in " ".join(args) for path in ("pv_loaded", "pv_waiting", existing.as_posix())), args
+
+    # An already-installed plugin with local edits must not block a repeat install.
+    script = next((versions / "waiting").rglob("fixture.vim"))
+    script.write_text('" local edit')
+    stamp = lock.stat().st_mtime_ns
+    run(work, """PackviewInstall!
+call assert_match('No missing plugins', execute('messages'))""")
+    assert script.read_text() == '" local edit'
+    assert lock.stat().st_mtime_ns == stamp
+    print("Passed missing-only dashboard install and repeat foreground install.")
+
+
 def main(work):
     base = work / "base"
     tool = work / "example tool"
@@ -872,7 +931,8 @@ close""", root="real plugins")
 
 
 if __name__ == "__main__":
-    directory = Path(tempfile.gettempdir()) / ("packview-" + uuid.uuid4().hex)
+    # Cleanup rejects symlinked paths, including macOS's /var alias for /private/var.
+    directory = Path(tempfile.gettempdir()).resolve() / ("packview-" + uuid.uuid4().hex)
     directory.mkdir()
     try:
         vimrc_adoption(directory / "vimrc adoption")
@@ -880,6 +940,7 @@ if __name__ == "__main__":
         cleanup(directory / "cleanup")
         dev_mode(directory / "dev mode")
         sha256_remote(directory / "sha256")
+        missing_only(directory / "missing only")
         main(directory)
         if len(sys.argv) > 2:
             real_plugins(directory, Path(sys.argv[2]))

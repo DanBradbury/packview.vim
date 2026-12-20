@@ -314,13 +314,16 @@ def DevError(name: string): string
         : 'Dev folder missing for ' .. name .. ': ' .. dir
 enddef
 
+def HasCheckout(name: string, sha: string): bool
+    return sha != '' && isdirectory(Package(name, sha) .. '/.git')
+enddef
+
 def Ready(name: string): bool
     if specs[name].dev
         var dir = DevDir(name)
         return !empty(dir) && isdirectory(dir)
     endif
-    var sha = Locked(name)
-    return sha != '' && isdirectory(Package(name, sha) .. '/.git')
+    return HasCheckout(name, Locked(name))
 enddef
 
 def TryLoad(name: string, reason: string)
@@ -649,9 +652,19 @@ def CheckUpdates(force: bool = false)
     if inputs ==# checkInputs && (!force || pendingChecks > 0)
         return
     endif
+    var todo = inputs
+    # Installing missing plugins only adds inputs. Keep existing results and
+    # let any running checks finish before starting the new batch.
+    if !force && empty(filter(copy(checkInputs), (name, spec) => get(inputs, name, {}) !=# spec))
+        if pendingChecks > 0
+            return
+        endif
+        todo = filter(copy(inputs), (name, _) => !has_key(checkInputs, name))
+    else
+        previews = {}
+    endif
     checkGeneration += 1
     checkInputs = inputs
-    previews = {}
     for child in checkWorkers
         if job_status(child) ==# 'run'
             job_stop(child)
@@ -659,13 +672,13 @@ def CheckUpdates(force: bool = false)
     endfor
     checkWorkers = []
     # Bound concurrent Git operations and amortize Vim startup across plugins.
-    pendingChecks = min([4, len(inputs)])
+    pendingChecks = min([4, len(todo)])
     var batches: list<dict<any>> = []
     for i in range(pendingChecks)
         add(batches, {})
     endfor
     var index = 0
-    for [name, spec] in items(inputs)
+    for [name, spec] in items(todo)
         batches[index % pendingChecks][name] = spec
         index += 1
     endfor
@@ -691,6 +704,9 @@ def StartCheck(inputs: dict<any>, generation: number)
                         endtry
                         pendingChecks -= 1
                         if pendingChecks == 0
+                            if panel > 0 && bufloaded(panel)
+                                CheckUpdates()
+                            endif
                             Refresh()
                         endif
                     endif
@@ -721,18 +737,18 @@ export def Sync(mode: string, selected: list<string>)
             throw 'Unknown or disabled plugin: ' .. name
         endif
     endfor
+    var background = get(g:, 'packview_worker', false)
+    var installed = 0
     mkdir(root, 'p')
     var guard = LockGuard()
     try
         var updated = ReadLocks(lockfile)
+        var writeLock = false
         for name in order
             var spec = specs[name]
             # Dev plugins belong to the user: never touch them or their lock entry.
             if !spec.enabled || spec.dev || (!empty(selected) && index(selected, name) < 0)
                 continue
-            endif
-            if get(g:, 'packview_worker', false)
-                writefile([mode .. ' ' .. name], $PACKVIEW_PROGRESS)
             endif
             var old = get(updated, name, {})
             var sha = get(old, 'repo', '') ==# spec.repo ? get(old, 'commit', '') : ''
@@ -742,21 +758,39 @@ export def Sync(mode: string, selected: list<string>)
             if mode !=# 'update' && !empty(sha) && !empty(spec.commit) && spec.commit !=# sha
                 throw 'Pin differs from lock: run :PackviewUpdate ' .. name
             endif
+            if mode ==# 'install' && HasCheckout(name, sha)
+                continue
+            endif
+            if background
+                writefile([mode .. ' ' .. name], $PACKVIEW_PROGRESS)
+            endif
             if empty(sha) || mode ==# 'update'
                 sha = TargetRevision(spec)
+                writeLock = true
             endif
             InstallVersion(name, sha)
+            installed += 1
             updated[name] = {repo: spec.repo, commit: sha}
         endfor
-        if mode !=# 'restore'
+        if writeLock
             WriteLocks(updated)
         endif
     finally
         delete(guard, 'd')
     endtry
+    if mode ==# 'install'
+        var summary = installed == 0 ? 'No missing plugins'
+            : printf('Installed %d plugin%s', installed, installed == 1 ? '' : 's')
+        if background
+            writefile([summary], $PACKVIEW_RESULT)
+        else
+            operation = summary
+            echomsg 'Packview: ' .. summary
+        endif
+    endif
     Reload()
     var notice = SkippedDev(selected)
-    if !empty(notice) && !get(g:, 'packview_worker', false)
+    if !empty(notice) && !background
         echomsg 'Packview ' .. notice
     endif
 enddef
@@ -786,6 +820,11 @@ def Finished(child: job, code: number)
             throw message
         endif
         operation = 'Sync complete'
+        if filereadable(result_file)
+            var summary = join(readfile(result_file), ' ')
+            operation ..= ' · ' .. summary
+            echomsg 'Packview: ' .. summary
+        endif
         Reload()
         if !empty(skipped)
             operation ..= ' · ' .. skipped
@@ -1293,7 +1332,7 @@ def Refresh()
             add(lines, '  ')
             Span(lines, marks, 'Keyboard', 'Header')
             for item in [['j / k', 'Select next / previous plugin'], ['Enter', 'Expand plugin or activate toolbar button'],
-                    [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / u', 'Load / update selected plugin'], ['I / U / R', 'Install / apply available updates / restore locked revisions'],
+                    [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / u', 'Load / update selected plugin'], ['I / U / R', 'Install missing plugins / apply available updates / restore locked revisions'],
                     ['Space / A', 'Mark one managed plugin / all in its section'],
                     ['o', 'Open selected plugin on GitHub'], ['d', 'Disable / enable marked plugins or current row'],
                     ['x', 'Uninstall marked disabled plugins or current disabled / undeclared install'], ['C', 'Uninstall all undeclared Packview installs'],
