@@ -362,6 +362,138 @@ call assert_equal('restart required', packview#Status()[0].state)""", vimrc=othe
     print("Passed vimrc-only setup on a second machine, local revision reuse, and independent updates.")
 
 
+def colorscheme_dashboard(work):
+    work.mkdir()
+    entries = []
+    for name in ("dusk", "colors-helper", "dawn"):
+        repo = work / name
+        repo.mkdir()
+        git(repo, "init", "-qb", "main")
+        colors = repo / "colors"
+        colors.mkdir()
+        if name == "colors-helper":
+            (colors / "README").write_text("No themes here")
+        else:
+            for variant in (name, name + "-soft"):
+                (colors / (variant + ".vim")).write_text(f"let g:colors_name = '{variant}'\n")
+        version(repo, '" plugin')
+        entries.append(dict(name=name, repo=repo.as_posix(), lazy=name == "dawn"))
+    (work / "manifest.json").write_text(json.dumps(entries))
+    run(work, r"""PackviewInstall!
+colorscheme dusk-soft
+Packview
+let header = search('^  Colorschemes  (2)', 'nw')
+call assert_true(header > 0)
+call assert_match('dusk .*loaded .*current .*dusk-soft', getline(header + 1))
+call assert_match('dawn .*waiting .*manual/dependency', getline(header + 2))
+call assert_true(search('^  Loaded  (1)', 'nw') > 0)
+call assert_equal(0, search('^  Waiting ', 'nw'))
+call assert_equal(['loaded', 'loaded', 'waiting'], map(packview#Status()[:2], 'v:val.state'))
+call cursor(header + 1, 1)
+normal A
+call assert_equal(2, len(filter(getline(1, '$'), 'v:val =~# "\\[x\\]"')))
+call assert_equal(0, search('\[x\] colors-helper', 'nw'))
+normal A
+call packview#Activate()
+call assert_true(search('Schemes .*dusk, dusk-soft', 'nw') > 0)
+call packview#Page('Profile')
+call assert_true(search('dusk .*colorscheme', 'nw') > 0)
+call assert_equal(0, search('^  Colorschemes ', 'nw'))
+call packview#Page('Plugins')
+colorscheme default
+call assert_equal(0, search('current .*dusk-soft', 'nw'))
+call search('^  Colorschemes ')
+call search('dawn .*waiting')
+normal d
+call assert_true(search('^  Colorschemes  (1)', 'nw') > 0)
+call assert_true(search('dawn .*colorscheme', 'nw') > 0)
+call assert_equal('disabled', packview#Status()[2].state)""")
+    print("Passed colorscheme grouping, current variant, details, marks and profile.")
+
+
+def colorschemes(work):
+    if os.name == "nt":
+        return
+    repo = work / "theme source"
+    colors = repo / "colors"
+    colors.mkdir(parents=True)
+    git(repo, "init", "-qb", "main")
+    theme = colors / "fixture.vim"
+    theme.write_text("let g:colors_name = 'first'\n")
+    plugin = "let g:theme_loads = get(g:, 'theme_loads', 0) + 1"
+    first = version(repo, plugin)
+    entry = dict(repo=repo.as_posix(), name="theme.vim")
+    manifest = work / "manifest.json"
+    manifest.write_text(json.dumps([entry]))
+    lock = work / "manifest.json.lock"
+    opt = work / ".vim/pack/packview/opt"
+    link = opt / "pv-color-theme.vim"
+    vimrc = work / "vimrc"
+    vimrc.write_text("""set nocompatible
+let g:packview_config = $PV_WORK . "/manifest.json"
+colorscheme fixture
+call assert_false(exists('g:theme_loads'))
+""")
+    run(work, """PackviewInstall
+let start = reltime()
+while !exists('g:theme_loads') && reltimefloat(reltime(start)) < 20
+    sleep 20m
+endwhile
+call assert_equal(1, g:theme_loads)""")
+    pinned = lock.read_bytes()
+    assert link.is_symlink() and first in link.resolve().parts
+    run(work, """call assert_equal('first', g:colors_name)
+call assert_equal(1, g:theme_loads)
+Packview
+call assert_notmatch('pv-color-', join(getline(1, '$')))""", vimrc=vimrc)
+
+    # Backfill existing installations without changing the lock or loading lazy plugins.
+    link.unlink()
+    link.symlink_to(repo)
+    run(work, """try
+    PackviewInstall!
+    call assert_report('Expected a link conflict')
+catch /Colorscheme path already in use/
+endtry""")
+    assert link.resolve() == repo
+    link.unlink()
+    manifest.write_text(json.dumps([dict(entry, lazy=True)]))
+    run(work, "PackviewInstall!")
+    assert lock.read_bytes() == pinned
+    run(work, """call assert_equal('first', g:colors_name)
+call assert_false(exists('g:theme_loads'))""", vimrc=vimrc)
+
+    theme.write_text("let g:colors_name = 'second'\n")
+    second = version(repo, plugin)
+    run(work, "PackviewUpdate! theme.vim")
+    assert second in link.resolve().parts
+    run(work, "call assert_equal('second', g:colors_name)", vimrc=vimrc)
+    theme.unlink()
+    version(repo, plugin)
+    run(work, "PackviewUpdate! theme.vim")
+    assert not link.is_symlink()
+    lock.write_bytes(pinned)
+    run(work, "PackviewRestore!")
+    assert first in link.resolve().parts
+    run(work, """Packview
+call search('theme.vim')
+call packview#Row('toggle')
+call assert_equal('', getftype(expand('~/.vim/pack/packview/opt/pv-color-theme.vim')))
+call search('^  Disabled  (')
+call search('theme.vim')
+call packview#Row('toggle')""")
+    assert link.is_symlink()
+
+    foreign = opt / "pv-color-unrelated"
+    foreign.symlink_to(repo)
+    manifest.write_text("[]")
+    run(work, r"""Packview
+call feedkeys("Cy\<CR>", 'xt')""")
+    assert not link.is_symlink() and foreign.resolve() == repo
+    assert not (work / "installed packages/versions/theme.vim").exists()
+    print("Passed vimrc colorscheme lookup, backfill, lazy loading, update, restore and removal.")
+
+
 def missing_only(work):
     work.mkdir()
     existing = work / "existing"
@@ -1094,6 +1226,8 @@ if __name__ == "__main__":
         sparse_install(directory / "sparse install")
         sparse_submodules(directory / "sparse submodules")
         sha256_remote(directory / "sha256")
+        colorscheme_dashboard(directory / "theme dashboard")
+        colorschemes(directory / "colorschemes")
         missing_only(directory / "missing only")
         main(directory)
         if len(sys.argv) > 2:

@@ -16,6 +16,8 @@ Install, update and restore run Git in a clean background Vim process. The dashb
 
 Open `:Packview` in its own tab. Move with **j/k** or click a plugin row to place the cursor there. Press **Enter** to expand or collapse its details, including its source, revision, and dependencies. With Vim mouse support enabled, you can also click toolbar buttons to run their actions.
 
+The **Colorschemes** section groups loaded and waiting plugins that provide `colors/*.vim` files. A **current** badge shows the matching Vim colorscheme name. Press **Enter** to see every scheme the plugin provides. Disabled plugins, errors and plugins that require a restart stay in their status sections with a colorscheme label.
+
 Opening the dashboard checks installed Packview-managed plugins in the background, including disabled installs. Up to four workers check plugins in parallel. When all checks succeed and no updates are available, the dashboard shows **All plugins up-to-date**. A failed check is marked on the affected plugin.
 
 Each check follows the plugin’s configured branch, default branch, or commit pin. A plugin with a different target revision shows **updates available** and up to five incoming commits with their short hashes, subjects, and ages. Press **u** on an enabled plugin or one of its commits to update it. Dev folders and plugins discovered outside Packview are excluded.
@@ -40,7 +42,7 @@ The profile orders plugins by load time, slowest first. Each dependency has its 
 
 In `:Packview`, put the cursor on a managed plugin and press **d** to disable it. Press **d** again to re-enable it. Packview remembers the choice in a `.disabled` file beside the lockfile (for example, `packview.lock.disabled`). A waiting plugin loses its command and filetype triggers immediately. An already-loaded plugin shows **Restart required** because its commands, mappings, timers and autocommands can remain active until Vim exits. On the next launch Packview skips it entirely.
 
-In **Loaded**, **Waiting**, **Missing** or **Disabled**, press **Space** on individual rows or **A** anywhere in the section to select all. Press **A** again to clear a fully selected section. Press **d** to apply the change to the marked plugins in that section. You can disable a dependency and its dependents together. Packview checks the entire change before saving it. If a declaration sets `enabled` to false, edit the declaration to enable it.
+In **Loaded**, **Waiting**, **Missing**, **Colorschemes** or **Disabled**, press **Space** on individual rows or **A** anywhere in the section to select all. Press **A** again to clear a fully selected section. Press **d** to apply the change to the marked plugins in that section. You can disable a dependency and its dependents together. Packview checks the entire change before saving it. If a declaration sets `enabled` to false, edit the declaration to enable it.
 
 In **Disabled**, press **x** to review and confirm removal of the selected plugins’ installed revisions, including local changes. The declarations, disabled settings and locked revisions stay available. To reinstall, re-enable the plugins with **d** and press **I**.
 

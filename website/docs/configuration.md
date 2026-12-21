@@ -22,3 +22,11 @@ Set `g:packview_root` to override the package data directory. The default is `pa
 | `dev` | Boolean, default false. Load your own working folder in place of the installed copy. See [Develop a plugin](./development.md). |
 
 An enabled plugin with no triggers loads when the manager starts or when installation completes, unless marked lazy. Filetype loads rerun Vim's standard ftplugin and indent handlers for the current buffer. Plugins that need to observe the initial BufRead or their own initial FileType autocommands should load eagerly. Command aliases, custom completion, keymap triggers and post-install build hooks are outside the current implementation.
+
+## Colorschemes in your vimrc
+
+On macOS and Linux, install the theme with `:PackviewInstall` before adding `colorscheme tokyonight` (or your theme's name) to your vimrc. If the theme was already installed when you upgraded Packview, run `:PackviewInstall` once and restart Vim.
+
+Vim looks for colorschemes before it loads Packview. For each enabled, managed checkout with a `colors/` directory, Packview links the locked revision into `~/.vim/pack/packview/opt/pv-color-<name>`. Vim can find the theme there without running the plugin's startup scripts. Dev folders are excluded.
+
+Install, update, restore, dashboard toggles and uninstall refresh these links. After editing declarations by hand, run `:PackviewInstall` to refresh them. Leave the generated links out of your dotfiles repository.

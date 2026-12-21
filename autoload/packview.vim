@@ -1,5 +1,6 @@
 vim9script noclear
 
+import autoload 'packview/colors.vim' as Colors
 import autoload 'packview/discovery.vim' as Discovery
 
 var specs: dict<dict<any>> = {}
@@ -18,6 +19,7 @@ var targets: dict<string> = {}
 var buttons: list<dict<any>> = []
 var expanded: dict<bool> = {}
 var discovered: list<dict<any>> = []
+var schemes: dict<list<string>> = {}
 var view = 'Plugins'
 var painting = false
 const manager = expand('<script>:p:h:h')->substitute('\\', '/', 'g')
@@ -91,9 +93,27 @@ def Package(name: string, sha: string): string
     return Checkout(name, sha) .. '/pack/packview/opt/pv_' .. name
 enddef
 
-def Locked(name: string): string
-    var entry = get(locks, name, {})
+def Locked(name: string, revisions: dict<any> = locks): string
+    var entry = get(revisions, name, {})
     return get(entry, 'repo', '') ==# specs[name].repo ? get(entry, 'commit', '') : ''
+enddef
+
+# Called while holding the lock, never on the startup path. Include existing
+# checkouts even when :PackviewInstall skipped all Git operations.
+def SyncColors(revisions: dict<any>)
+    if !has('unix')
+        return
+    endif
+    var themes: dict<string> = {}
+    for name in order
+        if specs[name].enabled && !specs[name].dev
+            var sha = Locked(name, revisions)
+            if HasCheckout(name, sha) && isdirectory(Package(name, sha) .. '/colors')
+                themes[name] = Package(name, sha)
+            endif
+        endif
+    endfor
+    Colors.Sync(DefaultDir() .. '/pack/packview/opt', root, themes)
 enddef
 
 def Visit(name: string, all: dict<dict<any>>, visited: dict<number>)
@@ -302,7 +322,7 @@ def ApplyConfig(toggles: list<string>)
     endfor
     OnFiletype(&filetype)
     if panel > 0 && bufloaded(panel)
-        discovered = Discover()
+        RefreshDiscovery()
         CheckUpdates()
     endif
     Refresh()
@@ -838,6 +858,7 @@ export def Sync(mode: string, selected: list<string>)
         if writeLock
             WriteLocks(updated)
         endif
+        SyncColors(updated)
     finally
         delete(guard, 'd')
     endtry
@@ -1040,6 +1061,24 @@ def InstalledPackages(name: string): list<string>
     return packages
 enddef
 
+# Scan on dashboard open and config changes, not on each worker redraw.
+def RefreshDiscovery()
+    discovered = Discover()
+    schemes = {}
+    for name in order
+        var sha = Locked(name)
+        var dir = specs[name].dev ? DevDir(name) : (empty(sha) ? '' : Package(name, sha))
+        if empty(dir) || !isdirectory(dir .. '/colors')
+            continue
+        endif
+        var files = globpath(escape(dir, ','), 'colors/*.vim', true, true)
+        var names = mapnew(filter(files, (_, f) => filereadable(f)), (_, f) => fnamemodify(f, ':t:r'))
+        if !empty(names)
+            schemes[name] = sort(names)
+        endif
+    endfor
+enddef
+
 def Discover(): list<dict<any>>
     var rows = Discovery.Scan(root, manager)
     var versions = root .. '/versions'
@@ -1153,11 +1192,12 @@ def Uninstall(candidates: list<dict<any>>, disabledNames: list<string>)
                 RemoveCheckout(path)
             endfor
         endfor
+        SyncColors(locks)
         operation = 'Uninstalled ' .. join(mapnew(candidates, (_, row) => row.name), ', ')
         filter(managedMarks, (name, _) => index(disabledNames, name) < 0)
     finally
         delete(guard, 'd')
-        discovered = Discover()
+        RefreshDiscovery()
         Refresh()
     endtry
 enddef
@@ -1313,7 +1353,7 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameW
     var id = get(row, 'id', row.name)
     var icon = row.state ==# 'loaded' ? '● ' : (row.state =~# 'error\|restart' ? '! ' : '○ ')
     var dev = get(row, 'dev', '')
-    var checked = has_key(marked, id) || (view ==# 'Plugins' && get(managedMarks, id, '') ==# row.state)
+    var checked = has_key(marked, id) || (view ==# 'Plugins' && get(managedMarks, id, '') ==# get(row, 'section', row.state))
     add(lines, '    ')
     targets[string(len(lines))] = id
     Span(lines, marks, icon, row.state =~# 'error\|restart\|missing' ? 'Warn' : 'Teal')
@@ -1342,6 +1382,17 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameW
                 lines[-1] ..= repeat(' ', branchWidth - strdisplaywidth(git.label) + 3)
             endif
             Span(lines, marks, git.changed ? 'modified' : 'clean', git.changed ? 'Warn' : 'Muted')
+        endif
+    endif
+    if has_key(schemes, id)
+        var current = get(g:, 'colors_name', '')
+        if view !=# 'Plugins' || row.section !=# 'colorschemes'
+            Span(lines, marks, '   colorscheme', 'Teal')
+        endif
+        if index(schemes[id], current) >= 0
+            lines[-1] ..= '   '
+            Span(lines, marks, ' current ', 'Active')
+            Span(lines, marks, ' ' .. current, 'Header')
         endif
     endif
     if view ==# 'Plugins' && !has_key(row, 'id') && has_key(previews, id) && has_key(specs, id) && Ready(id)
@@ -1395,6 +1446,9 @@ def PluginRow(lines: list<string>, marks: list<dict<any>>, row: dict<any>, nameW
         elseif has_key(row, 'path')
             info = [['Path', row.path], ['Migrate', empty(config) ? 'Space to select, m to review adoption' : 'Press m to review a manifest entry']]
         endif
+        if has_key(schemes, id)
+            add(info, ['Schemes', join(schemes[id], ', ')])
+        endif
         for field in info
             if !empty(field[1])
                 add(lines, '          ')
@@ -1424,7 +1478,18 @@ def Refresh()
         sectionLines = {}
         sectionNames = {}
         for row in rows
-            if has_key(managedMarks, row.name) && !has_key(row, 'id') && managedMarks[row.name] !=# row.state
+            if has_key(row, 'id')
+                continue
+            endif
+            # Section controls selection. Keep the real state for icons, details and actions.
+            row.section = row.state
+            if has_key(schemes, row.name) && index(['loaded', 'waiting'], row.state) >= 0
+                row.section = 'colorschemes'
+                if view ==# 'Plugins'
+                    row.reason = row.state .. (row.reason ==# 'startup/config' ? '' : ' · ' .. row.reason)
+                endif
+            endif
+            if has_key(managedMarks, row.name) && managedMarks[row.name] !=# row.section
                 remove(managedMarks, row.name)
             endif
         endfor
@@ -1478,7 +1543,8 @@ def Refresh()
         else
             var sections: list<list<string>> = [['Load errors', 'load error; restart'], ['Reload errors', 'reload error'],
                 ['Restart required', 'restart required'],
-                ['Missing', 'missing'], ['Loaded', 'loaded'], ['Waiting', 'waiting'], ['Disabled', 'disabled'],
+                ['Missing', 'missing'], ['Loaded', 'loaded'], ['Waiting', 'waiting'],
+                ['Colorschemes', 'colorschemes'], ['Disabled', 'disabled'],
                 ['Discovered · undeclared Packview installs · x to uninstall', 'orphan'],
                 [empty(config) ? 'Discovered · Space to select, m to adopt' : 'Discovered · m to migrate', 'discovered'],
                 ['Bundled with Vim', 'bundled']]
@@ -1487,7 +1553,7 @@ def Refresh()
                 sort(loaded, (a, b) => a.ms == b.ms ? 0 : (a.ms > b.ms ? -1 : 1))
             endif
             for [label, state] in sections
-                var group = state ==# 'profile' ? loaded : filter(copy(rows), (_, row) => row.state ==# state)
+                var group = state ==# 'profile' ? loaded : filter(copy(rows), (_, row) => get(row, 'section', row.state) ==# state)
                 if empty(group)
                     continue
                 endif
@@ -1495,7 +1561,7 @@ def Refresh()
                 add(lines, '  ')
                 Span(lines, marks, label, 'Header')
                 Span(lines, marks, $'  ({len(group)})', 'Muted')
-                var selectable = index(['loaded', 'waiting', 'missing', 'disabled'], state) >= 0
+                var selectable = index(['loaded', 'waiting', 'colorschemes', 'missing', 'disabled'], state) >= 0
                 var header = len(lines)
                 if selectable
                     sectionNames[state] = mapnew(group, (_, row) => row.name)
@@ -1563,7 +1629,7 @@ export def Dashboard()
     if !initialized
         Reload()
     endif
-    discovered = Discover()
+    RefreshDiscovery()
     ResetDevInfo()
     var wins = panel > 0 ? win_findbuf(panel) : []
     if !empty(wins)
@@ -1749,6 +1815,7 @@ export def Row(action: string)
         var guard = LockGuard()
         try
             ApplyConfig(selection)
+            SyncColors(locks)
             filter(managedMarks, (n, _) => index(selection, n) < 0)
             operation = (enabling ? 'Re-enabled ' : 'Disabled ') .. join(selection, ', ')
             if !enabling && !empty(filter(copy(selection), (_, n) => has_key(active, n)))
