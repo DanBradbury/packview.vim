@@ -9,24 +9,35 @@ Packview runs in mainline Vim with Vim9 script support. You’ll need Git on you
 
 ## Install the manager
 
-Clone Packview into a native `start` package directory. Vim will pick it up on the next launch.
+Clone Packview into a native `start` package directory. The sparse clone starts with root files. The next command reads Packview's `.packviewignore` to leave out benchmarks, tests, screenshots and the docs site. Restart Vim to load the manager.
 
 <Tabs groupId="platform">
 <TabItem value="unix" label="Linux / macOS">
 
 ```sh
-git clone https://github.com/DanBradbury/packview.vim.git ~/.vim/pack/local/start/packview.vim
+dir="$HOME/.vim/pack/local/start/packview.vim"
+git clone --filter=blob:none --sparse https://github.com/DanBradbury/packview.vim.git "$dir" &&
+  awk 'BEGIN { print "/*" } /^#/ || !NF { next } { print /^!/ ? substr($0, 2) : "!" $0 }' "$dir/.packviewignore" |
+  git -C "$dir" sparse-checkout set --no-cone --stdin
 ```
 
 </TabItem>
 <TabItem value="windows" label="Windows (PowerShell)">
 
 ```powershell
-git clone https://github.com/DanBradbury/packview.vim.git "$HOME/vimfiles/pack/local/start/packview.vim"
+$dir = "$HOME/vimfiles/pack/local/start/packview.vim"
+git clone --filter=blob:none --sparse https://github.com/DanBradbury/packview.vim.git "$dir"
+if ($LASTEXITCODE -eq 0) {
+    $rules = Get-Content "$dir/.packviewignore" | Where-Object { $_ -and $_ -notmatch '^#' }
+    @('/*') + @($rules | ForEach-Object { "!$_" -replace '^!!', '' }) |
+        git -C "$dir" sparse-checkout set --no-cone --stdin
+}
 ```
 
 </TabItem>
 </Tabs>
+
+To contribute to Packview, use a normal `git clone` for the full repository. To expand an existing sparse install, run `git sparse-checkout disable` from the Packview directory. Git keeps the current sparse patterns across pulls. Reapply the rule conversion step above if `.packviewignore` changes.
 
 ## Declare your first plugins
 

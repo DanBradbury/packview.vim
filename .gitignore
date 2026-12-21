@@ -6,3 +6,5 @@ __pycache__/
 /copilot-chat/
 /doc/tags
 /dist/
+
+/benchmark/results/

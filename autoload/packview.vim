@@ -34,6 +34,10 @@ var sectionLines: dict<string> = {}
 var sectionNames: dict<list<string>> = {}
 # Branch and dirty state of dev checkouts, cached between dashboard repaints.
 var devinfo: dict<dict<any>> = {}
+var devGeneration = 0
+var devJobs: dict<job> = {}
+var devQueue: list<string> = []
+var devTimer = -1
 var skipped = ''
 var checkWorkers: list<job> = []
 var checkGeneration = 0
@@ -185,6 +189,7 @@ def ApplyConfig(toggles: list<string>)
     endfor
     var names: list<string> = []
     var owners: dict<string> = {}
+    var seenNames: dict<bool> = {}
     for item in raw
         if type(item) != v:t_dict || type(get(item, 'repo', 0)) != v:t_string
             throw 'Every plugin needs a repo string'
@@ -196,9 +201,10 @@ def ApplyConfig(toggles: list<string>)
         endfor
         var repo = Repo(item.repo)
         var name = get(item, 'name', fnamemodify(repo, ':t')->substitute('\.git$', '', ''))
-        if type(name) != v:t_string || name !~# '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || has_key(next, name) || index(mapnew(names, (_, n) => tolower(n)), tolower(name)) >= 0
+        if type(name) != v:t_string || name !~# '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || has_key(seenNames, tolower(name))
             throw 'Duplicate or invalid plugin name: ' .. string(name)
         endif
+        seenNames[tolower(name)] = true
         var spec = extend({enabled: true, lazy: false, dev: false, branch: '', commit: '', commands: [], filetypes: [], depends: []}, copy(item))
         spec.repo = repo
         if type(spec.enabled) != v:t_bool || type(spec.lazy) != v:t_bool || type(spec.dev) != v:t_bool || type(spec.branch) != v:t_string || type(spec.commit) != v:t_string
@@ -276,7 +282,7 @@ def ApplyConfig(toggles: list<string>)
     root = nextroot
     lockfile = nextlock
     initialized = true
-    devinfo = {}
+    ResetDevInfo()
     if get(g:, 'packview_worker', false)
         return
     endif
@@ -495,13 +501,18 @@ export def Trigger(name: string, cmd: string, args: string, bang: string, count:
 enddef
 
 def Git(args: list<string>): string
+    return RunGit(args, '')
+enddef
+
+def RunGit(args: list<string>, stdin: string): string
     var out = tempname()
     var err = tempname()
     var job: job
     var output: string
     try
         var git = has('win32') ? ['git', '-c', 'core.longpaths=true'] : ['git']
-        job = job_start(git + args, {out_io: 'file', out_name: out, err_io: 'file', err_name: err, in_io: 'null', env: {GIT_TERMINAL_PROMPT: '0'}})
+        job = job_start(git + args, {out_io: 'file', out_name: out, err_io: 'file', err_name: err,
+            in_io: empty(stdin) ? 'null' : 'file', in_name: stdin, env: {GIT_TERMINAL_PROMPT: '0'}})
         if job_status(job) ==# 'fail'
             throw 'Cannot start Git'
         endif
@@ -520,6 +531,57 @@ def Git(args: list<string>): string
         delete(err)
     endtry
     return output
+enddef
+
+# Read from the requested tree, never the default branch or a working-tree symlink.
+def ConfigureSparseCheckout(target: string, sha: string): bool
+    var git = ['-C', target]
+    var entry = Git(git + ['ls-tree', sha, '--', '.packviewignore'])
+    if empty(entry)
+        return false
+    endif
+    if entry !~# '^100[0-7]\{3} blob '
+        throw '.packviewignore must be a regular file'
+    endif
+
+    # Git sparse checkout uses gitignore syntax with the opposite polarity.
+    var patterns = ['/*']
+    var contents = Git(git + ['cat-file', 'blob', sha .. ':.packviewignore'])
+    for line in split(substitute(contents, '^\%uFEFF', '', ''), "\n")
+        if line =~# '^\s*$\|^#' || line ==# '!'
+            continue
+        endif
+        add(patterns, line[0] ==# '!' ? strpart(line, 1) : '!' .. line)
+    endfor
+    if len(patterns) == 1
+        return false
+    endif
+
+    var input = tempname()
+    try
+        writefile(patterns, input)
+        RunGit(git + ['sparse-checkout', 'set', '--no-cone', '--stdin'], input)
+    finally
+        delete(input)
+    endtry
+    return true
+enddef
+
+def InstallSubmodules(target: string, sparse: bool)
+    var paths: list<string> = []
+    if sparse
+        # An unrestricted submodule update also initializes skipped gitlinks.
+        var entries = Git(['-C', target, '-c', 'core.quotePath=false', 'ls-files', '--stage', '-t'])
+        for entry in split(entries, "\n")
+            if entry =~# '^H 160000 '
+                add(paths, split(entry, "\t")[1])
+            endif
+        endfor
+        if empty(paths)
+            return
+        endif
+    endif
+    Git(['-C', target, '--literal-pathspecs', 'submodule', 'update', '--init', '--recursive', '--'] + paths)
 enddef
 
 def InstallVersion(name: string, sha: string)
@@ -552,9 +614,10 @@ def InstallVersion(name: string, sha: string)
         else
             Git(['clone', '--filter=blob:none', '--no-checkout', '--', source, target])
         endif
+        var sparse = ConfigureSparseCheckout(target, sha)
         Git(['-C', target, 'checkout', '--detach', sha])
         if filereadable(target .. '/.gitmodules')
-            Git(['-C', target, 'submodule', 'update', '--init', '--recursive'])
+            InstallSubmodules(target, sparse)
         endif
         if isdirectory(target .. '/doc') && !empty(glob(target .. '/doc/*.txt')) && !filereadable(target .. '/doc/tags')
             execute 'helptags ' .. fnameescape(target .. '/doc')
@@ -1135,30 +1198,91 @@ def Span(lines: list<string>, marks: list<dict<any>>, value: string, tone: strin
     endif
 enddef
 
-def DevInfo(dir: string): dict<any>
-    if empty(getftype(dir .. '/.git'))
+def ResetDevInfo()
+    devGeneration += 1
+    if devTimer >= 0
+        timer_stop(devTimer)
+        devTimer = -1
+    endif
+    for child in values(devJobs)
+        if job_status(child) ==# 'run'
+            job_stop(child)
+        endif
+    endfor
+    devJobs = {}
+    devQueue = []
+    devinfo = {}
+enddef
+
+def ParseDevInfo(lines: list<string>): dict<any>
+    var branch = ''
+    var changed = false
+    for line in lines
+        if line =~# '^# branch\.head '
+            branch = strpart(line, strlen('# branch.head '))
+        elseif line !~# '^# '
+            changed = true
+            break
+        endif
+    endfor
+    if empty(branch)
         return {}
     endif
+    if branch ==# '(detached)'
+        branch = 'detached'
+    endif
+    var label = branch
+    if strdisplaywidth(branch) > 20
+        label = strcharpart(branch, 0, 19)
+        while strdisplaywidth(label .. '…') > 20
+            label = strcharpart(label, 0, strchars(label) - 1)
+        endwhile
+        label ..= '…'
+    endif
+    return {branch: branch, label: label, changed: changed}
+enddef
+
+def StartDevCheck(dir: string, generation: number)
+    var out = tempname()
     try
-        # --no-optional-locks keeps status from rewriting the user's index.
-        var git = ['--no-optional-locks', '-C', dir]
-        var branch = Git(git + ['branch', '--show-current'])
-        var changed = !empty(Git(git + ['status', '--porcelain']))
-        if empty(branch)
-            branch = 'detached'
+        var git = has('win32') ? ['git', '-c', 'core.longpaths=true'] : ['git']
+        var childJob = job_start(git + ['--no-optional-locks', '-C', dir, 'status',
+            '--porcelain=v2', '--branch', '--no-ahead-behind'], {
+            out_io: 'file', out_name: out, err_io: 'null', in_io: 'null',
+            env: {GIT_TERMINAL_PROMPT: '0'}, exit_cb: (child, code) => {
+                try
+                    if generation == devGeneration
+                        remove(devJobs, dir)
+                        if code == 0 && filereadable(out)
+                            devinfo[dir] = ParseDevInfo(readfile(out))
+                        endif
+                        PumpDevChecks()
+                        if empty(devJobs)
+                            Refresh()
+                        endif
+                    endif
+                finally
+                    delete(out)
+                endtry
+            }})
+        if job_status(childJob) ==# 'fail'
+            delete(out)
+            return
         endif
-        var label = branch
-        if strdisplaywidth(branch) > 20
-            label = strcharpart(branch, 0, 19)
-            while strdisplaywidth(label .. '…') > 20
-                label = strcharpart(label, 0, strchars(label) - 1)
-            endwhile
-            label ..= '…'
-        endif
-        return {branch: branch, label: label, changed: changed}
+        devJobs[dir] = childJob
     catch
-        return {}
+        delete(out)
     endtry
+enddef
+
+def PumpDevChecks()
+    if panel <= 0 || empty(win_findbuf(panel))
+        devQueue = []
+        return
+    endif
+    while !empty(devQueue) && len(devJobs) < 4
+        StartDevCheck(remove(devQueue, -1), devGeneration)
+    endwhile
 enddef
 
 def DevBranchWidth(group: list<dict<any>>): number
@@ -1167,7 +1291,17 @@ def DevBranchWidth(group: list<dict<any>>): number
         var dir = get(row, 'dev', '')
         if !empty(dir)
             if !has_key(devinfo, dir)
-                devinfo[dir] = DevInfo(dir)
+                devinfo[dir] = {}
+                if !empty(getftype(dir .. '/.git'))
+                    add(devQueue, dir)
+                    # Defer launching Git until the initial render has returned.
+                    if devTimer < 0
+                        devTimer = timer_start(0, (_) => {
+                            devTimer = -1
+                            PumpDevChecks()
+                        })
+                    endif
+                endif
             endif
             width = max([width, strdisplaywidth(get(devinfo[dir], 'label', ''))])
         endif
@@ -1430,7 +1564,7 @@ export def Dashboard()
         Reload()
     endif
     discovered = Discover()
-    devinfo = {}
+    ResetDevInfo()
     var wins = panel > 0 ? win_findbuf(panel) : []
     if !empty(wins)
         win_gotoid(wins[0])

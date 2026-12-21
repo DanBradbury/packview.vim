@@ -1,0 +1,59 @@
+name: Plugin performance
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base revision to compare
+        default: HEAD^
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: '3.3'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: vim/vim
+          ref: 90d3806e3986da398373a5720b57bf2df9d0b690 # v9.2.1252
+          persist-credentials: false
+          path: .ci-vim
+      - name: Build Vim with profiling
+        working-directory: .ci-vim
+        run: |
+          ./configure --prefix="$RUNNER_TEMP/vim" --with-features=huge --disable-gui --without-x --disable-nls
+          make -j2
+          make install
+          echo "$RUNNER_TEMP/vim/bin" >> "$GITHUB_PATH"
+      - name: Check plugin behavior
+        run: python3 test/integration.py
+      - name: Compare revisions
+        uses: DanBradbury/professor-vim@384ef1dad92bba8932bd9d6b27afa097e27731ff
+        with:
+          base: ${{ github.event.pull_request.base.sha || inputs.base }}
+          candidate: ${{ github.event.pull_request.head.sha || github.sha }}
+          mode: advisory
+          profile: 'true'
+      - name: Explain Packview scaling
+        if: always()
+        run: |
+          results="$RUNNER_TEMP/professor-results/results.json"
+          if [[ -f "$results" ]]; then
+            python3 benchmark/report.py --diagnostics "$results" >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -56,6 +56,23 @@ qa!
         raise RuntimeError(error.read_text() if error.exists() else proc.returncode)
 
 
+def declaration_names(work):
+    work.mkdir()
+    run(work, """let &packpath = $PV_WORK
+let entries = [{'repo': 'fixture/Zed'}, {'repo': 'fixture/alpha'}]
+call writefile([json_encode(entries)], g:packview_config)
+PackviewReload
+for name in ['Zed', 'zED']
+    call writefile([json_encode(entries + [{'repo': 'other/' . name}])], g:packview_config)
+    try
+        PackviewReload
+        call assert_report('Expected duplicate name rejection')
+    catch /Duplicate or invalid plugin name/
+    endtry
+    call assert_equal(['Zed', 'alpha'], map(packview#Status(), 'v:val.name'))
+endfor""")
+
+
 def discovery(work):
     work.mkdir()
     opener = work / "autoload" / "dist" / "vim9.vim"
@@ -761,7 +778,16 @@ def dev_mode(work):
     manifest.write_text(json.dumps([dict(entry, dev=True)]))
     version(source, "let g:loaded_from = 'newer'")
     before = git(checkout, "status", "--porcelain")
-    dev_path = "let g:packview_dev_path = $PV_WORK . '/checkouts'\nPackviewReload\n"
+    dev_path = """function! WaitForDev(pattern)
+    let started = reltime()
+    while !search(a:pattern, 'nw')
+        if reltimefloat(reltime(started)) > 10
+            throw 'Missing Git status: ' . join(getline(1, '$'))
+        endif
+        sleep 5m
+    endwhile
+endfunction
+""" + "let g:packview_dev_path = $PV_WORK . '/checkouts'\nPackviewReload\n"
     run(work, dev_path + """call assert_equal('working', g:loaded_from)
 doautocmd VimEnter
 call assert_equal(1, g:after_runs)
@@ -772,6 +798,7 @@ call assert_match('skipped dev: tool', execute('messages'))
 PackviewRestore!
 PackviewInstall!
 Packview
+call WaitForDev('tool .*modified$')
 call assert_true(search('tool .* ms   startup/config   dev   main   modified$', 'w') > 0)
 call assert_equal(0, search('checkouts.tool', 'nw'))
 call packview#Activate()
@@ -848,6 +875,10 @@ call writefile(["let g:loaded_from = 'working'"], plugin)""")
     manifest.write_text(json.dumps([dict(entry, dev=True), dict(repo=other.as_posix(), dev=True)]))
     run(work, dev_path + """set columns=120
 Packview
+PackviewReload
+Packview
+call WaitForDev('tool .*modified$')
+call WaitForDev('companion .*clean$')
 let dirty = getline(search('tool .*dev .*modified', 'w'))
 let clean = getline(search('companion .*dev .*clean', 'w'))
 call assert_match('feature/very-long-b…', clean)
@@ -860,6 +891,7 @@ close""")
     manifest.write_text(json.dumps([entry, dict(repo=other.as_posix(), dev=True)]))
     run(work, dev_path + """set columns=80
 Packview
+call WaitForDev('companion .*clean$')
 for page in ['Plugins', 'Profile']
     call packview#Page(page)
     let regular = getline(search('tool .* ms   startup/config$', 'w'))
@@ -870,6 +902,26 @@ for page in ['Plugins', 'Profile']
     call assert_equal(match(regular, 'startup/config'), match(local, 'startup/config'))
 endfor
 close""")
+    # Closing or reloading during status collection must not populate a new dashboard
+    # with stale results. Detached checkouts still distinguish untracked files.
+    git(other, "checkout", "--detach", "-q")
+    (other / "untracked.txt").write_text("change")
+    manifest.write_text(json.dumps([dict(repo=other.as_posix(), dev=True)]))
+    run(work, dev_path + """set columns=120
+Packview
+sleep 1m
+close
+let $GIT_TRACE2_EVENT = $PV_WORK . '/git-trace.json'
+Packview
+call WaitForDev('companion .*dev .*detached .*modified$')
+call packview#Page('Profile')
+call packview#Page('Plugins')
+sleep 50m
+let commands = filter(map(readfile($GIT_TRACE2_EVENT), 'json_decode(v:val)'), 'v:val.event ==# "start"')
+call assert_equal(1, len(commands))
+call assert_true(index(commands[0].argv, '--porcelain=v2') >= 0)
+call assert_true(search('companion .*dev .*detached .*modified$', 'nw') > 0)
+close""")
     # A missing folder is an error, not a silent fallback to the installed copy.
     manifest.write_text(json.dumps([dict(entry, dev=True)]))
     run(work, """let g:packview_dev_path = $PV_WORK . '/nowhere'
@@ -879,6 +931,105 @@ call assert_equal('missing', packview#Status()[0].state)
 call assert_match('Dev folder missing', packview#Status()[0].reason)
 call assert_match('Dev folder missing', execute('messages'))""")
     print("Passed dev mode: working folder load, skipped sync, dashboard, toggle off and missing folder.")
+
+
+def sparse_install(work):
+    repo = work / "small"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-qb", "main")
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    for name in ["test/slow.vim", "data/one.dat", "data/keep.dat", "space here", "nested/space here"]:
+        path = repo / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(name)
+    rules = repo / ".packviewignore"
+    rules.write_bytes(b"\xef\xbb\xbf/test/\r\n# comment\r\n\r\n*.dat\r\n!data/keep.dat\r\n/space here\r\n")
+    first = version(repo, "let g:small = 1")
+    ignored_blob = git(repo, "rev-parse", "HEAD:test/slow.vim")
+    rules.write_text("/data/\n")
+    second = version(repo, "let g:small = 2")
+    manifest = work / "manifest.json"
+    manifest.write_text(json.dumps([dict(repo="fixture/small", commit=first)]))
+    remote = f"""let $GIT_CONFIG_COUNT = '1'
+let $GIT_CONFIG_KEY_0 = 'url.{repo.as_uri()}.insteadOf'
+let $GIT_CONFIG_VALUE_0 = 'https://github.com/fixture/small'
+"""
+    run(work, remote + "PackviewInstall!\ncall assert_equal(1, g:small)")
+    checkout = next((work / "installed packages").rglob("pv_small"))
+    assert git(checkout, "rev-parse", "HEAD") == first
+    assert git(checkout, "status", "--porcelain") == ""
+    assert not (checkout / "test").exists()
+    assert not (checkout / "space here").exists()
+    assert (checkout / "nested/space here").is_file()
+    assert not (checkout / "data/one.dat").exists()
+    assert (checkout / "data/keep.dat").is_file()
+    assert "?" + ignored_blob in git(checkout, "rev-list", "--objects", "--missing=print", first).splitlines()
+    run(work, remote + "PackviewRestore!")
+    run(work, remote + "PackviewRestore!\ncall assert_equal(1, g:small)", root="fresh")
+    assert not (next((work / "fresh").rglob("pv_small")) / "test").exists()
+    (checkout / "plugin/fixture.vim").write_text("let g:local = 1\n")
+    run(work, remote + """try
+    PackviewRestore!
+    call assert_report('Expected dirty sparse checkout rejection')
+catch /local changes/
+endtry""")
+    manifest.write_text(json.dumps([dict(repo="fixture/small")]))
+    run(work, remote + "PackviewUpdate! small")
+    new = next((work / "installed packages/versions/small" / second).rglob("pv_small"))
+    assert not (new / "data").exists() and (new / "test/slow.vim").is_file()
+    assert (checkout / "data/keep.dat").is_file()
+
+    # Local bundles use the same rules. Empty rules must preserve normal checkouts.
+    manifest.write_text(json.dumps([dict(repo=repo.as_posix())]))
+    run(work, "PackviewInstall!\ncall assert_equal(2, g:small)", root="local")
+    assert not (next((work / "local").rglob("pv_small")) / "data").exists()
+    rules.write_text("# no exclusions\n")
+    third = version(repo, "let g:small = 3")
+    run(work, "PackviewUpdate! small", root="local")
+    full = next((work / "local/versions/small" / third).rglob("pv_small"))
+    assert (full / "data/one.dat").is_file()
+    assert not (full / ".git/info/sparse-checkout").exists()
+    # A tree cannot supply a rules file. Refuse the update before publishing it.
+    before = (work / "manifest.json.lock").read_bytes()
+    rules.unlink()
+    rules.mkdir()
+    (rules / "unexpected").write_text("invalid")
+    invalid = version(repo, "let g:small = 4")
+    run(work, """try
+    PackviewUpdate! small
+    call assert_report('Expected invalid rules file rejection')
+catch /packviewignore must be a regular file/
+endtry""", root="local")
+    assert (work / "manifest.json.lock").read_bytes() == before
+    assert not (work / "local/versions/small" / invalid).exists()
+    assert not list((work / "local").glob(".stage-*"))
+    print("Passed .packviewignore: partial clone, pinned restore, update and local bundle.")
+
+
+def sparse_submodules(work):
+    dep = work / "dependency"
+    dep.mkdir(parents=True)
+    git(dep, "init", "-qb", "main")
+    version(dep, "let g:dependency = 1")
+    repo = work / "parent"
+    repo.mkdir()
+    git(repo, "init", "-qb", "main")
+    for name in ["runtime library", "testing"]:
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(dep), name)
+    (repo / ".packviewignore").write_text("/testing\n")
+    version(repo, "let g:parent = 1")
+    (work / "manifest.json").write_text(json.dumps([dict(repo=repo.as_posix())]))
+    run(work, """let $GIT_CONFIG_COUNT = '1'
+let $GIT_CONFIG_KEY_0 = 'protocol.file.allow'
+let $GIT_CONFIG_VALUE_0 = 'always'
+PackviewInstall!
+call assert_equal(1, g:parent)""")
+    checkout = next((work / "installed packages").rglob("pv_parent"))
+    assert (checkout / "runtime library/plugin/fixture.vim").is_file()
+    assert not (checkout / "testing").exists()
+    assert not (checkout / ".git/modules/testing").exists()
+    assert git(checkout, "status", "--porcelain") == ""
+    print("Passed .packviewignore submodule selection.")
 
 
 def sha256_remote(work):
@@ -936,9 +1087,12 @@ if __name__ == "__main__":
     directory.mkdir()
     try:
         vimrc_adoption(directory / "vimrc adoption")
+        declaration_names(directory / "names")
         discovery(directory / "discovery")
         cleanup(directory / "cleanup")
         dev_mode(directory / "dev mode")
+        sparse_install(directory / "sparse install")
+        sparse_submodules(directory / "sparse submodules")
         sha256_remote(directory / "sha256")
         missing_only(directory / "missing only")
         main(directory)
