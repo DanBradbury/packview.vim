@@ -362,6 +362,63 @@ call assert_equal('restart required', packview#Status()[0].state)""", vimrc=othe
     print("Passed vimrc-only setup on a second machine, local revision reuse, and independent updates.")
 
 
+def dashboard_groups(work):
+    work.mkdir()
+    repo = work / "plugins"
+    repo.mkdir()
+    git(repo, "init", "-qb", "main")
+    version(repo, '" dashboard fixture')
+    entries = [dict(name="first", repo=repo.as_posix()),
+               dict(name="second", repo=repo.as_posix(), lazy=True)]
+    (work / "manifest.json").write_text(json.dumps(entries))
+    run(work, r"""PackviewInstall!
+Packview
+normal j
+call assert_match('^  Loaded  (1)  ▾', getline('.'))
+normal j
+call feedkeys("\<Space>\<CR>", 'xt')
+call assert_match('Source', getline(line('.') + 1))
+normal k
+call feedkeys("\<CR>", 'xt')
+call assert_match('^  Loaded  (1)  ▸', getline('.'))
+call assert_equal(0, search('first .*ms\|Source', 'nw'))
+normal j
+call assert_match('^  Waiting  (1)', getline('.'))
+call packview#Activate(v:false)
+call assert_match('Waiting  (1)  ▸', getline('.'))
+call assert_equal(0, search('second .*manual', 'nw'))
+normal k
+call assert_match('Loaded  (1)  ▸', getline('.'))
+let oldline = line('.')
+let entries = json_decode(join(readfile(g:packview_config)))
+call add(entries, {'name': 'later', 'repo': entries[0].repo})
+call writefile([json_encode(entries)], g:packview_config)
+PackviewReload
+call packview#Redraw()
+call assert_true(line('.') > oldline)
+call assert_match('Loaded  (1)  ▸', getline('.'))
+call packview#Activate(v:false)
+call assert_match('\[x\] first', getline(line('.') + 1))
+call assert_match('Source', getline(line('.') + 2))
+call assert_equal(0, search('second .*manual', 'nw'))
+normal P
+normal j
+call feedkeys("\<CR>", 'xt')
+call assert_match('slowest first .*▸', getline('.'))
+call assert_equal(0, search('first .*ms', 'nw'))
+normal 1
+call search('^  Waiting ')
+call assert_match('Waiting  (1)  ▸', getline('.'))
+call feedkeys("\<CR>", 'xt')
+call assert_match('second .*manual', getline(line('.') + 1))
+call search('^  Loaded ')
+call feedkeys("\<CR>", 'xt')
+normal q
+Packview
+call assert_true(search('^  Loaded  (1)  ▾', 'nw') > 0)""")
+    print("Passed dashboard group toggles, navigation, marks, details and profile.")
+
+
 def colorscheme_dashboard(work):
     work.mkdir()
     entries = []
@@ -594,6 +651,8 @@ call assert_match('loaded', join(getline(1, '$')))
 call assert_equal(2, tabpagenr('$'))
 call assert_equal('', &l:wincolor)
 call assert_true(!empty(prop_list(1)))
+call packview#Move(1)
+call assert_match('^  Loaded ', getline('.'))
 call packview#Move(1)
 call assert_match('base', getline('.'))
 call feedkeys("\<Space>", 'xt')
@@ -1226,6 +1285,7 @@ if __name__ == "__main__":
         sparse_install(directory / "sparse install")
         sparse_submodules(directory / "sparse submodules")
         sha256_remote(directory / "sha256")
+        dashboard_groups(directory / "groups")
         colorscheme_dashboard(directory / "theme dashboard")
         colorschemes(directory / "colorschemes")
         missing_only(directory / "missing only")

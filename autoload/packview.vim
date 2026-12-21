@@ -18,6 +18,8 @@ var panel = -1
 var targets: dict<string> = {}
 var buttons: list<dict<any>> = []
 var expanded: dict<bool> = {}
+var collapsed: dict<bool> = {}
+var headings: dict<string> = {}
 var discovered: list<dict<any>> = []
 var schemes: dict<list<string>> = {}
 var view = 'Plugins'
@@ -1470,6 +1472,9 @@ def Refresh()
         var width = getwininfo(win)[0].width
         var oldline = getcurpos(win)[1]
         var selected = get(targets, string(oldline), '')
+        var heading = get(headings, string(oldline), '')
+        var headingLine = 0
+        headings = {}
         var rows = ManagedStatus() + discovered
         var loaded = filter(copy(rows), (_, row) => !empty(row.loaded))
         var lines = ['  ']
@@ -1530,7 +1535,8 @@ def Refresh()
             add(lines, '')
             add(lines, '  ')
             Span(lines, marks, 'Keyboard', 'Header')
-            for item in [['j / k', 'Select next / previous plugin'], ['Enter', 'Expand plugin or activate toolbar button'],
+            for item in [['j / k', 'Move between headings and plugins'], ['Enter', 'Toggle group, plugin details or toolbar action'],
+                    ['Click', 'Toggle group, select plugin or activate toolbar button'],
                     [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / u', 'Load / update selected plugin'], ['I / U / R', 'Install missing plugins / apply available updates / restore locked revisions'],
                     ['Space / A', 'Mark one managed plugin / all in its section'],
                     ['o', 'Open selected plugin on GitHub'], ['d', 'Disable / enable marked plugins or current row'],
@@ -1561,8 +1567,17 @@ def Refresh()
                 add(lines, '  ')
                 Span(lines, marks, label, 'Header')
                 Span(lines, marks, $'  ({len(group)})', 'Muted')
-                var selectable = index(['loaded', 'waiting', 'colorschemes', 'missing', 'disabled'], state) >= 0
                 var header = len(lines)
+                headings[string(header)] = state
+                if state ==# heading
+                    headingLine = header
+                endif
+                var hidden = get(collapsed, state, false)
+                Span(lines, marks, hidden ? '  ▸' : '  ▾', 'Teal')
+                if hidden
+                    continue
+                endif
+                var selectable = index(['loaded', 'waiting', 'colorschemes', 'missing', 'disabled'], state) >= 0
                 if selectable
                     sectionNames[state] = mapnew(group, (_, row) => row.name)
                     Span(lines, marks, ' · Space to select, A for all, ' .. (state ==# 'disabled' ? 'd to enable, x to uninstall' : 'd to disable'), 'Muted')
@@ -1605,7 +1620,9 @@ def Refresh()
         for mark in marks
             prop_add(mark.line, mark.col, {bufnr: panel, type: mark.type, length: mark.length})
         endfor
-        if !empty(selected) && get(targets, string(oldline), '') !=# selected
+        if headingLine > 0 && headingLine != oldline
+            win_execute(win, $'call cursor({headingLine}, 3)')
+        elseif !empty(selected) && get(targets, string(oldline), '') !=# selected
             for lnum in range(1, len(lines))
                 if get(targets, string(lnum), '') ==# selected
                     win_execute(win, $'call cursor({lnum}, 5)')
@@ -1640,13 +1657,15 @@ export def Dashboard()
         view = 'Plugins'
         targets = {}
         expanded = {}
+        collapsed = {}
+        headings = {}
         marked = {}
         managedMarks = {}
         setlocal buftype=nofile bufhidden=wipe nobuflisted noswapfile wrap linebreak breakindent
         setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nolist nospell
         # Terminal scrolling clears newly exposed cells with the Normal background.
         setlocal nocursorcolumn nocursorline colorcolumn= wincolor=
-        &l:statusline = '  Packview  %=%<Enter details   ·   ? help   ·   q close  '
+        &l:statusline = '  Packview  %=%<Enter toggle group or details   ·   ? help   ·   q close  '
         &l:fillchars = 'eob: '
         file [Packview]
         Palette()
@@ -1707,6 +1726,10 @@ export def Move(step: number)
     var current = get(targets, string(at), '')
     while at + step >= 1 && at + step <= line('$')
         at += step
+        if has_key(headings, string(at))
+            cursor(at, 3)
+            return
+        endif
         var name = get(targets, string(at), '')
         if !empty(name) && name !=# current
             while at > 1 && get(targets, string(at - 1), '') ==# name
@@ -1733,7 +1756,11 @@ export def Activate(toggle_details: bool = true)
             return
         endif
     endfor
-    if toggle_details
+    var section = get(headings, string(line('.')), '')
+    if !empty(section)
+        collapsed[section] = !get(collapsed, section, false)
+        Refresh()
+    elseif toggle_details
         Row('details')
     endif
 enddef

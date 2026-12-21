@@ -14,7 +14,9 @@ Install, update and restore run Git in a clean background Vim process. The dashb
 
 ## Navigate the dashboard
 
-Open `:Packview` in its own tab. Move with **j/k** or click a plugin row to place the cursor there. Press **Enter** to expand or collapse its details, including its source, revision, and dependencies. With Vim mouse support enabled, you can also click toolbar buttons to run their actions.
+Open `:Packview` in its own tab. Use **j/k** to move between group headings and plugins. Press **Enter** on a heading or click it to collapse (▸) or expand (▾) the group. Counts stay visible, and reopening a group restores its marks and expanded details. Groups stay collapsed across redraws and page changes until you close the dashboard.
+
+On a plugin row, **Enter** toggles details including source, revision, and dependencies. With Vim mouse support enabled, click a plugin to select it or a toolbar button to run its action.
 
 The **Colorschemes** section groups loaded and waiting plugins that provide `colors/*.vim` files. A **current** badge shows the matching Vim colorscheme name. Press **Enter** to see every scheme the plugin provides. Disabled plugins, errors and plugins that require a restart stay in their status sections with a colorscheme label.
 
