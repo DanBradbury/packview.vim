@@ -5,6 +5,7 @@
 | `:Packview` | Open the dashboard. Shows enabled, disabled, missing, waiting, loaded, error and restart information through the state, revision and trigger fields. |
 | `:PackviewInstall` | Install only missing enabled plugins. Reuse the locked revision when available. Skip installed plugins, including those waiting to load. |
 | `:PackviewUpdate [name ...]` | Update the named plugins. With no names, update enabled plugins marked **updates available** while the dashboard is open, or resolve all enabled plugins when it is closed. |
+| `:PackviewSelfUpdate` | [Update Packview itself](./installation.mdx#update-packview) from its Git upstream. Restart Vim after the update. Append `!` to wait for completion and propagate errors. |
 | `:PackviewRestore` | Install the revisions in the lock. Each enabled declaration needs a matching entry. |
 | `:PackviewReload` | Read the current declarations and lock. Validate them before replacing existing load rules. |
 | `:PackviewReload name` | [Rerun one plugin's scripts](./development.md#reload-a-plugin) or load it if it is waiting. Use Tab to complete the name. |
@@ -20,7 +21,9 @@ On a plugin row, **Enter** toggles details including source, revision, and depen
 
 The **Colorschemes** section groups loaded and waiting plugins that provide `colors/*.vim` files. A **current** badge shows the matching Vim colorscheme name. Press **Enter** to see every scheme the plugin provides. Disabled plugins, errors and plugins that require a restart stay in their status sections with a colorscheme label.
 
-Opening the dashboard checks installed Packview-managed plugins in the background, including disabled installs. Up to four workers check plugins in parallel. When all checks succeed and no updates are available, the dashboard shows **All plugins up-to-date**. A failed check is marked on the affected plugin.
+Opening the dashboard checks Packview itself in the background. The **Packview update available (S)** notice shows the latest upstream commit. Click the notice or press **S** to update the manager. **U** and `:PackviewUpdate` only update plugins.
+
+The dashboard also checks installed Packview-managed plugins, including disabled installs. Up to four workers check plugins in parallel. When all plugin checks succeed and no plugin updates are available, the dashboard shows **All plugins up-to-date**. A failed check is marked on the affected plugin.
 
 Each check follows the plugin’s configured branch, default branch, or commit pin. A plugin with a different target revision shows **updates available** and up to five incoming commits with their short hashes, subjects, and ages. Press **u** on an enabled plugin or one of its commits to update it. Dev folders and plugins discovered outside Packview are excluded.
 
@@ -28,6 +31,7 @@ Each check follows the plugin’s configured branch, default branch, or commit p
 | --- | --- |
 | `I` | Install missing enabled plugins |
 | `U` / `u` | Apply available updates to enabled plugins after the check finishes / update the selected plugin |
+| `S` | Update Packview itself |
 | `R` | Restore locked revisions |
 | `L` | Load the selected plugin |
 | `o` | Open the selected repository on GitHub |

@@ -48,6 +48,9 @@ var checkGeneration = 0
 var checkInputs: dict<any> = {}
 var previews: dict<any> = {}
 var pendingChecks = 0
+var managerJob: job
+var managerResult = ''
+var managerStatus: dict<string> = {}
 
 def DefaultDir(): string
     return expand(has('win32') ? '~/vimfiles' : '~/.vim')
@@ -772,14 +775,18 @@ def CheckUpdates(force: bool = false)
     endfor
 enddef
 
+def WorkerCommand(): list<string>
+    return [v:progpath, '-f', '-Nu', 'NONE', '-U', 'NONE', '-i', 'NONE', '-n', '-es',
+        '-S', manager .. '/autoload/packview_worker.vim']
+enddef
+
 def StartCheck(inputs: dict<any>, generation: number)
     var request = tempname()
     var result = tempname()
     var env = {PACKVIEW_CHECK: request, PACKVIEW_RESULT: result, PACKVIEW_MANAGER: manager, PACKVIEW_MODE: 'check'}
     try
         writefile([json_encode(inputs)], request)
-        var childJob = job_start([v:progpath, '-f', '-Nu', 'NONE', '-U', 'NONE', '-i', 'NONE', '-n', '-es',
-            '-S', manager .. '/autoload/packview_worker.vim'], {env: env, exit_cb: (child, code) => {
+        var childJob = job_start(WorkerCommand(), {env: env, exit_cb: (child, code) => {
                 try
                     if generation == checkGeneration
                         try
@@ -975,8 +982,7 @@ export def Run(mode: string, names: list<string>, bang: string)
             endif
             env.PACKVIEW_CONFIG = snapshot
         endif
-        worker = job_start([v:progpath, '-f', '-Nu', 'NONE', '-U', 'NONE', '-i', 'NONE', '-n', '-es',
-            '-S', manager .. '/autoload/packview_worker.vim'], {env: env, exit_cb: Finished, stoponexit: ''})
+        worker = job_start(WorkerCommand(), {env: env, exit_cb: Finished, stoponexit: ''})
         if job_status(worker) ==# 'fail'
             throw 'Could not start Packview worker'
         endif
@@ -991,6 +997,123 @@ export def Run(mode: string, names: list<string>, bang: string)
     operation = 'Starting ' .. mode
     poll_timer = timer_start(200, Poll, {repeat: -1})
     Refresh()
+enddef
+
+def ManagerBranch(git: list<string>): list<string>
+    var format = '%(HEAD)%(refname)%09%(objectname)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(upstream)'
+    var branches = Git(git + ['for-each-ref', '--format=' .. format, 'refs/heads'])
+    return split(matchstr(split(branches, "\n"), '^\*'), "\t", true)
+enddef
+
+# The manager is a native Git checkout, independent of declarations and locks.
+export def ManagerRevision(apply: bool): dict<string>
+    if empty(getftype(manager .. '/.git'))
+        throw 'Packview self-update requires a Git clone'
+    endif
+    # Explicit paths prevent Git from walking up into a dotfiles repository.
+    var git = ['-C', manager, '--git-dir=.git', '--work-tree=.']
+    var current = ManagerBranch(git)
+    if len(current) != 5 || empty(current[2]) || current[2] ==# '.'
+            || current[3] !~# '^refs/heads/' || current[4] !~# '^refs/remotes/'
+        if !apply
+            return {}
+        endif
+        throw 'Packview self-update requires a branch tracking a remote branch'
+    endif
+    var [_, base, remote, ref, upstream] = current
+    Git(git + ['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--', remote, ref])
+    var target = Git(git + ['rev-parse', '--verify', upstream .. '^{commit}'])
+    var counts = split(Git(git + ['rev-list', '--left-right', '--count', base .. '...' .. target]))
+    if counts[1] ==# '0'
+        return apply ? {state: 'current', message: 'Packview is up to date'} : {}
+    endif
+    if counts[0] !=# '0'
+        throw 'Packview and its upstream have diverged. Resolve the branches manually.'
+    endif
+    if !apply
+        var latest = Git(git + ['log', '-1', '--format=%h %s', target, '--'])
+        return {state: 'available', message: latest}
+    endif
+    if ManagerBranch(git) !=# current
+        throw 'Packview branch changed during update. Retry.'
+    endif
+    if !empty(Git(git + ['status', '--porcelain', '--untracked-files=normal']))
+        throw 'Packview has local changes. Commit or stash them before updating.'
+    endif
+    Git(git + ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', target])
+    return {state: 'updated', message: $'Packview updated to {target[: 7]}. Restart Vim to use it.'}
+enddef
+
+def StartManagerJob(apply: bool)
+    var result = tempname()
+    managerResult = result
+    var env = {PACKVIEW_MANAGER: manager, PACKVIEW_RESULT: result,
+        PACKVIEW_MODE: apply ? 'self-update' : 'self-check'}
+    managerJob = job_start(WorkerCommand(), {env: env, stoponexit: apply ? '' : 'term',
+        exit_cb: (_, code) => {
+            try
+                # An explicit update supersedes an in-flight dashboard check.
+                if result !=# managerResult
+                    return
+                endif
+                if apply
+                    pending = false
+                endif
+                if code != 0
+                    var reason = filereadable(result) ? readfile(result)[0] : 'Worker exited ' .. code
+                    throw (apply ? 'Packview update failed: ' : 'Packview check failed: ') .. reason
+                endif
+                managerStatus = ReadJson(result)
+            catch
+                managerStatus = {state: 'error', message: v:exception}
+            finally
+                delete(result)
+            endtry
+            if apply
+                echomsg managerStatus.message
+            endif
+            Refresh()
+        }})
+    if job_status(managerJob) ==# 'fail'
+        managerStatus = {state: 'error', message: 'Could not start Packview self-update worker'}
+        if apply
+            throw managerStatus.message
+        endif
+        return
+    endif
+    if apply
+        pending = true
+        managerStatus = {state: 'updating', message: 'Updating Packview…'}
+    else
+        managerStatus = {state: 'checking', message: 'Checking Packview for updates…'}
+    endif
+enddef
+
+export def SelfUpdate(bang: string)
+    if pending
+        throw 'A Packview operation is already running'
+    endif
+    if get(managerStatus, 'state', '') ==# 'updated'
+        echomsg managerStatus.message
+        return
+    endif
+    if bang ==# '!'
+        managerResult = ''
+        pending = true
+        try
+            managerStatus = ManagerRevision(true)
+            echomsg managerStatus.message
+        catch
+            managerStatus = {state: 'error', message: 'Packview update failed: ' .. v:exception}
+            throw managerStatus.message
+        finally
+            pending = false
+            Refresh()
+        endtry
+    else
+        StartManagerJob(true)
+        Refresh()
+    endif
 enddef
 
 def Current(name: string, loaded: dict<any>): bool
@@ -1527,6 +1650,16 @@ def Refresh()
         elseif !empty(checkInputs) && empty(previews)
             Span(lines, marks, '   All plugins up-to-date', 'Teal')
         endif
+        if !empty(managerStatus)
+            add(lines, '  ')
+            if managerStatus.state ==# 'available'
+                Span(lines, marks, ' Packview update available (S) ', 'Active')
+                add(buttons, {lnum: len(lines), col: 3, endcol: strlen(lines[-1]) + 1, action: 'SelfUpdate'})
+                Span(lines, marks, '  ' .. managerStatus.message, 'Header')
+            else
+                Span(lines, marks, managerStatus.message, managerStatus.state ==# 'error' ? 'Warn' : 'Teal')
+            endif
+        endif
         if !empty(operation)
             add(lines, '  ')
             Span(lines, marks, operation, operation =~? 'error' ? 'Warn' : 'Teal')
@@ -1538,7 +1671,7 @@ def Refresh()
             for item in [['j / k', 'Move between headings and plugins'], ['Enter', 'Toggle group, plugin details or toolbar action'],
                     ['Click', 'Toggle group, select plugin or activate toolbar button'],
                     [empty(config) ? 'Space / m' : 'm', empty(config) ? 'Mark plugins / review adoption' : 'Review migration for selected plugin'], ['L / u', 'Load / update selected plugin'], ['I / U / R', 'Install missing plugins / apply available updates / restore locked revisions'],
-                    ['Space / A', 'Mark one managed plugin / all in its section'],
+                    ['S', 'Update Packview itself'], ['Space / A', 'Mark one managed plugin / all in its section'],
                     ['o', 'Open selected plugin on GitHub'], ['d', 'Disable / enable marked plugins or current row'],
                     ['x', 'Uninstall marked disabled plugins or current disabled / undeclared install'], ['C', 'Uninstall all undeclared Packview installs'],
                     ['E / e', 'Reload / edit configuration'], ['1 / P / ?', 'Plugins / load profile / help'], ['q / Esc', 'Close dashboard']]
@@ -1688,6 +1821,7 @@ export def Dashboard()
         nnoremap <silent><buffer> E <Cmd>PackviewReload<CR>
         nnoremap <silent><buffer> I <Cmd>PackviewInstall<CR>
         nnoremap <silent><buffer> U <Cmd>PackviewUpdate<CR>
+        nnoremap <silent><buffer> S <Cmd>PackviewSelfUpdate<CR>
         nnoremap <silent><buffer> R <Cmd>PackviewRestore<CR>
         nnoremap <silent><buffer> 1 <Cmd>call packview#Page('Plugins')<CR>
         nnoremap <silent><buffer> P <Cmd>call packview#Page('Profile')<CR>
@@ -1700,6 +1834,10 @@ export def Dashboard()
         augroup END
     endif
     CheckUpdates(true)
+    if get(g:, 'packview_check_self', true) && !empty(getftype(manager .. '/.git'))
+            && index(['checking', 'updating', 'updated'], get(managerStatus, 'state', '')) < 0
+        StartManagerJob(false)
+    endif
     Refresh()
 enddef
 
@@ -1750,6 +1888,8 @@ export def Activate(toggle_details: bool = true)
                 Clean()
             elseif button.action ==# 'Reload'
                 Reload()
+            elseif button.action ==# 'SelfUpdate'
+                SelfUpdate('')
             else
                 Run(tolower(button.action), [], '')
             endif

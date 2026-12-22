@@ -19,6 +19,8 @@
 
 **Packview** is a modern plugin manager for mainline Vim.
 
+Open `:Packview` to check for new versions of Packview itself. Press **S** or run `:PackviewSelfUpdate` to update, then restart Vim. [Upgrading from an older version?](website/docs/installation.mdx#update-packview)
+
 ![The Packview dashboard listing loaded plugins with their load times](assets/screenshot.png)
 
 ## Features

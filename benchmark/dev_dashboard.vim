@@ -17,6 +17,7 @@ function! s:WaitForStatus() abort
 endfunction
 
 function! Setup() abort
+    let g:packview_check_self = v:false
     let g:packview_plugins = []
     let g:packview_dev_path = $HOME . '/checkouts'
     for i in range(5)

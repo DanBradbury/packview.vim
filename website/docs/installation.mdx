@@ -39,6 +39,16 @@ if ($LASTEXITCODE -eq 0) {
 
 To contribute to Packview, use a normal `git clone` for the full repository. To expand an existing sparse install, run `git sparse-checkout disable` from the Packview directory. Git keeps the current sparse patterns across pulls. Reapply the rule conversion step above if `.packviewignore` changes.
 
+## Update Packview
+
+Open `:Packview` to check the manager's upstream branch in the background. When **Packview update available** appears, press **S** or click the notice. You can also run `:PackviewSelfUpdate` directly. Restart Vim after the update to load the new code.
+
+If Vim doesn't recognize `:PackviewSelfUpdate` yet, run `git pull --ff-only` once from your Packview clone and restart Vim. The default folder is `~/.vim/pack/local/start/packview.vim` on Linux and macOS or `~/vimfiles/pack/local/start/packview.vim` on Windows.
+
+The updater only fast-forwards a clean Git checkout on a branch that tracks a remote branch. It keeps your sparse checkout settings and leaves the plugin lockfile alone. If you pinned Packview to a detached commit or installed it through another manager, keep using that method to update it.
+
+Set `let g:packview_check_self = v:false` in your vimrc to skip the dashboard's manager check. You can still update manually. Packview makes no manager update checks at Vim startup.
+
 ## Declare your first plugins
 
 Add this to your vimrc. To open the file Vim used for this session, run `:edit $MYVIMRC`.
