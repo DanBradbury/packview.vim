@@ -10,6 +10,9 @@ try
     &runtimepath = escape($PACKVIEW_MANAGER, ',') .. ',' .. &runtimepath
     if $PACKVIEW_MODE ==# 'check'
         packview#CheckWorker()
+    elseif $PACKVIEW_MODE ==# 'self-check' || $PACKVIEW_MODE ==# 'self-update'
+        var result = packview#ManagerRevision($PACKVIEW_MODE ==# 'self-update')
+        writefile([json_encode(result)], $PACKVIEW_RESULT)
     else
         packview#Sync($PACKVIEW_MODE, json_decode($PACKVIEW_NAMES))
     endif

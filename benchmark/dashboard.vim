@@ -1,6 +1,7 @@
 execute 'source ' . fnameescape($PROFESSOR_SUITE . '/fixtures/declarations.vim')
 
 function! Setup() abort
+    let g:packview_check_self = v:false
     call DeclarePlugins(100)
     runtime plugin/packview.vim
 endfunction

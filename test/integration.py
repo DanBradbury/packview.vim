@@ -32,6 +32,7 @@ def run(work, script, root='installed packages', vimrc=None, project=PROJECT):
     error = work / "error.txt"
     error.unlink(missing_ok=True)
     check.write_text("""set nocompatible nomore
+let g:packview_check_self = v:false
 execute 'set runtimepath^=' . fnameescape($PV_PROJECT)
 if empty($PV_VIMRC)
     let g:packview_config = $PV_WORK . '/manifest.json'
@@ -54,6 +55,95 @@ qa!
                                    MYVIMRC="", HOME=str(work), USERPROFILE=str(work)))
     if proc.returncode or error.exists():
         raise RuntimeError(error.read_text() if error.exists() else proc.returncode)
+
+
+def self_update(work):
+    source = work / "upstream"
+    source.mkdir(parents=True)
+    git(source, "init", "-qb", "stable")
+    git(source, "config", "uploadpack.allowFilter", "true")
+    for folder in ("autoload", "plugin"):
+        shutil.copytree(PROJECT / folder, source / folder)
+    (source / "test").mkdir()
+    (source / "test" / "excluded").touch()
+    first = version(source, '" original')
+    install = work / "custom manager"
+    git(work, "clone", "-qo", "fork", "--filter=blob:none", "--sparse", source.as_uri(), str(install))
+    git(install, "sparse-checkout", "set", "--no-cone", "/*", "!/test/")
+    git(install, "branch", "another")
+    git(install, "branch", "-m", "local")
+    latest = version(source, '" incoming')
+    check = """unlet g:packview_check_self
+function! WaitForManager() abort
+    let start = reltime()
+    while search('Checking Packview\\|Updating Packview', 'nw') && reltimefloat(reltime(start)) < 10
+        sleep 20m
+    endwhile
+endfunction
+Packview
+call WaitForManager()
+call assert_match('Packview update available (S).*fixture', join(getline(1, '$')))
+"""
+    run(work, check + """normal U
+call assert_match('no confirmed updates', execute('messages'))
+""", project=install)
+    assert git(install, "rev-parse", "HEAD") == first
+    script = install / "plugin" / "fixture.vim"
+    script.write_text('" user edit')
+    run(work, check + """call search('Packview update available', 'w')
+call packview#Activate(v:false)
+call WaitForManager()
+call assert_match('Packview update failed: .*local changes', join(getline(1, '$')))
+""", project=install)
+    assert script.read_text() == '" user edit'
+    git(install, "restore", "plugin/fixture.vim")
+    run(work, check + """normal S
+call WaitForManager()
+call assert_match('Packview updated to .*Restart Vim', join(getline(1, '$')))
+Packview
+call assert_equal(0, search('Packview update available', 'nw'))
+call assert_true(search('Restart Vim', 'nw') > 0)
+""", project=install)
+    assert git(install, "rev-parse", "HEAD") == latest
+    assert not (install / "test").exists()
+    assert not (work / "manifest.json.lock").exists()
+    run(work, """unlet g:packview_check_self
+Packview
+PackviewSelfUpdate!
+sleep 100m
+call assert_match('Packview is up to date', join(getline(1, '$')))
+call assert_match('Packview is up to date', execute('messages'))""", project=install)
+    latest = version(source, '" another update')
+    run(work, """PackviewSelfUpdate!
+call assert_match('Restart Vim', execute('messages'))""", project=install)
+    assert git(install, "rev-parse", "HEAD") == latest
+    local = version(install, '" local commit')
+    version(source, '" conflicting update')
+    run(work, """try
+    PackviewSelfUpdate!
+    call assert_report('Expected diverged manager rejection')
+catch /diverged/
+endtry""", project=install)
+    assert git(install, "rev-parse", "HEAD") == local
+    git(install, "checkout", "-q", "--detach")
+    run(work, """try
+    PackviewSelfUpdate!
+    call assert_report('Expected detached manager rejection')
+catch /tracking a remote branch/
+endtry""", project=install)
+    # A vendored copy must never try to update its enclosing dotfiles repo.
+    vendored = install / "vendored"
+    for folder in ("autoload", "plugin"):
+        shutil.copytree(install / folder, vendored / folder)
+    run(work, """unlet g:packview_check_self
+Packview
+call assert_equal(0, search('Checking Packview', 'nw'))
+try
+    PackviewSelfUpdate!
+    call assert_report('Expected non-Git manager rejection')
+catch /requires a Git clone/
+endtry""", project=vendored)
+    print("Passed manager update checks, sparse fast-forward and local change protection.")
 
 
 def declaration_names(work):
@@ -1277,6 +1367,7 @@ if __name__ == "__main__":
     directory = Path(tempfile.gettempdir()).resolve() / ("packview-" + uuid.uuid4().hex)
     directory.mkdir()
     try:
+        self_update(directory / "self update")
         vimrc_adoption(directory / "vimrc adoption")
         declaration_names(directory / "names")
         discovery(directory / "discovery")
